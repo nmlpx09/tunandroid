@@ -3,6 +3,7 @@ import org.tnet.android.PacketCodec;
 import org.tnet.android.TunnelConfig;
 import java.util.Arrays;
 import java.util.Random;
+import java.security.MessageDigest;
 
 public final class ProtocolTest {
     private static void check(boolean condition, String message) {
@@ -20,12 +21,14 @@ public final class ProtocolTest {
         encrypted = Arrays.copyOf(encrypted, encrypted.length + 4);
         int encryptedLength = codec.encode(encrypted, zeros.length, 0);
         check(encryptedLength == 20, "Encryption header length");
-        check(Arrays.equals(Arrays.copyOf(encrypted, 4), new byte[4]), "Big-endian seed header");
+        byte[] digest = MessageDigest.getInstance("SHA-256").digest("secret".getBytes("UTF-8"));
+        byte[] maskedZeroSeed = {digest[3], digest[2], digest[1], digest[0]};
+        check(Arrays.equals(Arrays.copyOf(encrypted, 4), maskedZeroSeed), "SHA-256-masked seed header");
         byte[] expected = {(byte) 0xed, 0x36, (byte) 0xd2, 0x1c, (byte) 0x82, (byte) 0xa4, (byte) 0xd6, (byte) 0xa6,
                 0x32, (byte) 0xcb, (byte) 0xbb, (byte) 0xdc, (byte) 0xf3, (byte) 0xe6, (byte) 0xf5, 0x37};
-        check(Arrays.equals(Arrays.copyOfRange(encrypted, 4, encrypted.length), expected), "RC4 keystream must match tundriver for key secret");
+        check(Arrays.equals(Arrays.copyOfRange(encrypted, 4, encrypted.length), expected), "Packet transform must match tundriver for key secret");
         check(codec.decode(encrypted, encryptedLength) == zeros.length, "Decryption length");
-        check(Arrays.equals(Arrays.copyOf(encrypted, zeros.length), zeros), "RC4 round trip");
+        check(Arrays.equals(Arrays.copyOf(encrypted, zeros.length), zeros), "Packet round trip");
         Random random = new Random(7);
         for (int length : new int[]{20, 28, 576, 1400, 1472}) {
             codec = new PacketCodec("secret", 1472);
@@ -63,6 +66,6 @@ public final class ProtocolTest {
         invalid("203.0.113.10", "69", "10.0.3.2", "::1", "1472", "secret");
         invalid("203.0.113.10", "69", "224.0.0.1", "1.1.1.1", "1472", "secret");
         invalid("203.0.113.10", "69", "10.0.3.2", "1.1.1.1", "1472", "");
-        System.out.println("RC4 protocol, IPv4 filtering and configuration tests passed.");
+        System.out.println("Packet protocol, IPv4 filtering and configuration tests passed.");
     }
 }

@@ -64,10 +64,9 @@ public final class MainActivity extends Activity {
         status = label(layout, TunnelService.status, 18, getColor(R.color.accent));
         traffic = label(layout, "", 13, getColor(R.color.text_secondary));
         server = field(layout, "Server IPv4 address", "server", "", false);
-        server.setHint("e.g. 203.0.113.10");
         port = field(layout, "UDP port", "port", "69", true);
-        address = field(layout, "Phone tunnel IPv4 address", "address", "10.0.3.2", false);
-        dns = field(layout, "DNS IPv4 address", "dns", "1.1.1.1", false);
+        address = field(layout, "Phone tunnel IPv4 address", "address", "", false);
+        dns = field(layout, "DNS IPv4 address", "dns", "", false);
         mtu = field(layout, "MTU", "mtu", "1468", true);
         key = field(layout, "Key", "key", "", false);
         key.setTransformationMethod(PasswordTransformationMethod.getInstance());
@@ -100,7 +99,7 @@ public final class MainActivity extends Activity {
             }
             if (!prefs.getBoolean("obfuscationAccepted", false)) {
                 new AlertDialog.Builder(this).setTitle("About this tunnel")
-                        .setMessage("Tundriver RC4 reuses the same keystream for every packet. It does not authenticate your tunnel traffic securely. Use HTTPS for sensitive data.")
+                        .setMessage("This tunnel does not authenticate traffic securely. Use HTTPS for sensitive data.")
                         .setPositiveButton("Continue", (dialog, which) -> {
                             prefs.edit().putBoolean("obfuscationAccepted", true).apply();
                             prepareVpn();

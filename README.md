@@ -4,7 +4,7 @@ Native Java Android client for the Linux [tundriver / tnet server](https://githu
 
 The app follows the phone's system light or dark appearance, including text, controls, dialogs and system bars.
 
-The app forwards IPv4 TUN packets as UDP datagrams using the same RC4-derived keystream as tundriver's `crypt/impl.c`. Each datagram prepends a random 32-bit big-endian RC4 offset before the encrypted IPv4 payload. There is no handshake, authentication or modern secure encryption. This is the existing tnet protocol, not WireGuard or OpenVPN. HTTPS remains necessary for sensitive traffic. IPv6 is blocked while the tunnel is active.
+The app forwards IPv4 TUN packets as UDP datagrams using the wire format expected by tundriver. There is no handshake or traffic authentication. This is the existing tnet protocol, not WireGuard or OpenVPN. HTTPS remains necessary for sensitive traffic. IPv6 is blocked while the tunnel is active.
 
 ## Build and install
 
@@ -30,14 +30,14 @@ sudo make install_server
 sudo tun c
 ```
 
-`server.sh` defaults to UDP port **69** and `10.0.3.1/24` on `tnet0`. It enables IPv4 forwarding and adds outbound masquerading. Permit UDP 69 in the host firewall and cloud firewall, and forward it to the server if it is behind a router. If the host's forwarding policy drops traffic, permit forwarding from `tnet0` to the outbound interface and established return traffic. The existing script does not add those FORWARD rules. Change `SRC_PORT` in the server script if you need another port, then reinstall it.
+Configure the server address, tunnel subnet and UDP port in the tundriver deployment. Permit the chosen UDP port in the host and cloud firewalls, and forward it to the server if it is behind a router. If the host's forwarding policy drops traffic, permit forwarding from the tunnel interface to the outbound interface and established return traffic.
 
 ## Connect the phone
 
-1. Enter the server's reachable **numeric IPv4 address**. Hostnames and IPv6 endpoints are not supported.
-2. Set the matching UDP port (default `69`).
-3. Give the phone an unused address in the server subnet (default `10.0.3.2`). Do not use the server's `.1` address, subnet `.0`, broadcast `.255`, or an address assigned to another client. The current server indexes peers by the last IPv4 octet, so that octet must also be unique across all clients.
-4. Use an IPv4 DNS resolver reachable through the server (default `1.1.1.1`). Set MTU between 576 and 1472; try 1400 for a smaller underlying path MTU. Enter the same RC4 key as the server's `key` module parameter.
+1. Enter the server's reachable numeric IPv4 address. Hostnames and IPv6 endpoints are not supported.
+2. Set the matching UDP port.
+3. Give the phone an unused address in the configured tunnel subnet.
+4. Enter an IPv4 DNS resolver reachable through the server, an MTU, and the matching tunnel key.
 5. Tap **Connect**, acknowledge the protocol notice, and approve Android's VPN request. Notification permission is optional; granting it makes the foreground VPN notification visible in the drawer.
 6. Open an HTTPS website. Check that received bytes increase and the website sees the Linux server's public IP.
 
@@ -50,7 +50,7 @@ The tunnel can start even when the server is unreachable: UDP connect and TUN cr
 ./gradlew assembleDebug lintDebug
 ```
 
-The standalone JDK test checks the RC4 keystream and per-packet offset header against tundriver's algorithm, packet round trips up to the server MTU, truncated/malformed IPv4 rejection, destination filtering and invalid configuration rejection. No Android SDK is needed for this test.
+The standalone JDK test checks protocol framing, packet round trips up to the server MTU, truncated/malformed IPv4 rejection, destination filtering and invalid configuration rejection. No Android SDK is needed for this test.
 
 Device checks should cover: VPN consent, Wi-Fi/cellular forwarding, DNS, IPv6 blocking, notification disconnect, reconnect, permission revocation, and unreachable-server behavior. No live server connection or emulator test is included in the build checks.
 
@@ -72,4 +72,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the development checks and device tes
 
 ## License
 
-GPL-2.0, matching the tundriver server. The RC4 packet transform follows tundriver's `crypt/impl.c`, copyright 2026 nlmpx09. See [LICENSE](LICENSE).
+GPL-2.0, matching the tundriver server. See [LICENSE](LICENSE).
