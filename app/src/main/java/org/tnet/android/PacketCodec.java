@@ -2,74 +2,95 @@
 package org.tnet.android;
 
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
+import java.util.Arrays;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
-/** Packet framing and payload transform for the tnet wire format. */
+/** tundriver 8bc5467: HMAC tag || salt || per-packet RC4-drop768 ciphertext. */
 public final class PacketCodec {
-    private static final int SEED_LENGTH = 4;
-    private static final int PRGA_LENGTH = 1024 * 1024;
-    private final byte[] prga;
-    private final int seedMask;
+    public static final int MAX_MTU = 1440;
+    public static final int HEADER_LENGTH = 32;
+    private static final int SALT_LENGTH = 16;
+    private static final int TAG_LENGTH = 16;
+    private final Mac hmac;
+    private final int mtu;
     private final SecureRandom random = new SecureRandom();
 
     public PacketCodec(String key, int mtu) {
-        byte[] keyBytes = key.getBytes(StandardCharsets.UTF_8);
-        if (keyBytes.length == 0) throw new IllegalArgumentException("Key must not be empty");
-        if (mtu <= 0) throw new IllegalArgumentException("MTU must be positive");
-        prga = new byte[PRGA_LENGTH];
-        byte[] s = new byte[256];
-        for (int i = 0; i < 256; i++) s[i] = (byte) i;
-        int j = 0;
-        for (int i = 0; i < 256; i++) {
-            j = (j + (s[i] & 255) + (keyBytes[i % keyBytes.length] & 255)) & 255;
-            swap(s, i, j);
+        if (key == null || key.isEmpty() || key.indexOf('\0') >= 0)
+            throw new IllegalArgumentException("Key must be nonempty and contain no NUL");
+        if (mtu <= 0 || mtu > MAX_MTU) throw new IllegalArgumentException("Invalid MTU");
+        this.mtu = mtu;
+        try {
+            hmac = Mac.getInstance("HmacSHA256");
+            hmac.init(new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("HMAC-SHA256 unavailable", e);
         }
-        int i = 0;
-        j = 0;
-        for (int k = 0; k < prga.length; k++) {
-            i = (i + 1) & 255;
-            j = (j + (s[i] & 255)) & 255;
-            swap(s, i, j);
-            prga[k] = s[((s[i] & 255) + (s[j] & 255)) & 255];
-        }
-        seedMask = seedMask(keyBytes);
     }
 
     public int encode(byte[] bytes, int length) {
-        return encode(bytes, length, random.nextInt());
+        byte[] salt = new byte[SALT_LENGTH];
+        random.nextBytes(salt);
+        return encode(bytes, length, salt);
     }
 
-    public int encode(byte[] bytes, int length, int seed) {
-        if (length < 0 || length + SEED_LENGTH > bytes.length) {
-            throw new IllegalArgumentException("Packet does not fit encryption header");
-        }
-        System.arraycopy(bytes, 0, bytes, SEED_LENGTH, length);
-        int maskedSeed = seed ^ seedMask;
-        bytes[0] = (byte) (maskedSeed >>> 24);
-        bytes[1] = (byte) (maskedSeed >>> 16);
-        bytes[2] = (byte) (maskedSeed >>> 8);
-        bytes[3] = (byte) maskedSeed;
-        crypt(bytes, SEED_LENGTH, length, seed);
-        return length + SEED_LENGTH;
+    // Explicit salt for cross-language protocol vectors; production uses SecureRandom.
+    public int encode(byte[] bytes, int length, byte[] salt) {
+        if (length <= 0 || length > mtu || length > bytes.length - HEADER_LENGTH
+                || salt.length != SALT_LENGTH)
+            throw new IllegalArgumentException("Invalid packet or salt length");
+        byte[] packetKey = hmac.doFinal(salt);
+        System.arraycopy(bytes, 0, bytes, HEADER_LENGTH, length);
+        crypt(bytes, HEADER_LENGTH, length, packetKey);
+        System.arraycopy(salt, 0, bytes, TAG_LENGTH, SALT_LENGTH);
+        hmac.update(bytes, TAG_LENGTH, SALT_LENGTH + length);
+        byte[] tag = hmac.doFinal();
+        System.arraycopy(tag, 0, bytes, 0, TAG_LENGTH);
+        Arrays.fill(tag, (byte) 0);
+        return length + HEADER_LENGTH;
     }
 
     public int decode(byte[] bytes, int length) {
-        if (length < SEED_LENGTH || length > bytes.length) {
-            throw new IllegalArgumentException("Packet is missing encryption header");
-        }
-        int seed = (((bytes[0] & 255) << 24) | ((bytes[1] & 255) << 16)
-                | ((bytes[2] & 255) << 8) | (bytes[3] & 255)) ^ seedMask;
-        int payloadLength = length - SEED_LENGTH;
-        crypt(bytes, SEED_LENGTH, payloadLength, seed);
-        System.arraycopy(bytes, SEED_LENGTH, bytes, 0, payloadLength);
+        if (length <= HEADER_LENGTH || length > bytes.length || length - HEADER_LENGTH > mtu)
+            throw new IllegalArgumentException("Invalid encrypted packet length");
+        hmac.update(bytes, TAG_LENGTH, length - TAG_LENGTH);
+        byte[] tag = hmac.doFinal();
+        boolean valid = MessageDigest.isEqual(Arrays.copyOf(tag, TAG_LENGTH),
+                Arrays.copyOf(bytes, TAG_LENGTH));
+        Arrays.fill(tag, (byte) 0);
+        if (!valid) throw new IllegalArgumentException("Packet authentication failed");
+        hmac.update(bytes, TAG_LENGTH, SALT_LENGTH);
+        byte[] packetKey = hmac.doFinal();
+        int payloadLength = length - HEADER_LENGTH;
+        crypt(bytes, HEADER_LENGTH, payloadLength, packetKey);
+        System.arraycopy(bytes, HEADER_LENGTH, bytes, 0, payloadLength);
         return payloadLength;
     }
 
-    private void crypt(byte[] bytes, int offset, int length, int seed) {
-        for (int i = 0; i < length; i++) {
-            bytes[offset + i] ^= prga[(int) ((Integer.toUnsignedLong(seed) + i) % prga.length)];
+    private static void crypt(byte[] bytes, int offset, int length, byte[] key) {
+        byte[] s = new byte[256];
+        try {
+            for (int i = 0; i < 256; i++) s[i] = (byte) i;
+            int j = 0;
+            for (int i = 0; i < 256; i++) {
+                j = (j + (s[i] & 255) + (key[i % key.length] & 255)) & 255;
+                swap(s, i, j);
+            }
+            int i = 0;
+            j = 0;
+            for (int k = 0; k < 768 + length; k++) {
+                i = (i + 1) & 255;
+                j = (j + (s[i] & 255)) & 255;
+                swap(s, i, j);
+                if (k >= 768) bytes[offset + k - 768] ^= s[((s[i] & 255) + (s[j] & 255)) & 255];
+            }
+        } finally {
+            Arrays.fill(s, (byte) 0);
+            Arrays.fill(key, (byte) 0);
         }
     }
 
@@ -77,17 +98,6 @@ public final class PacketCodec {
         byte tmp = bytes[a];
         bytes[a] = bytes[b];
         bytes[b] = tmp;
-    }
-
-    // Preserve tundriver's native 32-bit key-derived wire value on little-endian hosts.
-    private static int seedMask(byte[] key) {
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(key);
-            return (digest[0] & 255) | ((digest[1] & 255) << 8)
-                    | ((digest[2] & 255) << 16) | ((digest[3] & 255) << 24);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 unavailable", e);
-        }
     }
 
     public static boolean isIpv4(byte[] bytes, int length) {

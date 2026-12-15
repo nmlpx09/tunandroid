@@ -9,8 +9,8 @@ public final class TunnelConfig {
         this.address = ipv4(address, "Tunnel address");
         this.dns = ipv4(dns, "DNS");
         this.port = number(port, 1, 65535, "Port");
-        this.mtu = number(mtu, 576, 1472, "MTU");
-        if (key == null || key.isEmpty()) throw new IllegalArgumentException("Key must not be empty");
+        this.mtu = number(mtu, 576, PacketCodec.MAX_MTU, "MTU");
+        if (key == null || key.isEmpty() || key.indexOf('\0') >= 0) throw new IllegalArgumentException("Key must be nonempty and contain no NUL");
         this.key = key;
         if (this.address.equals(this.server)) throw new IllegalArgumentException("Tunnel address must differ from server");
     }

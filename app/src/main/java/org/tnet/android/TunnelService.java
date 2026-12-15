@@ -207,7 +207,9 @@ public final class TunnelService extends VpnService {
                 while (running) {
                     packet.setLength(data.length);
                     try { socket.receive(packet); } catch (SocketTimeoutException ignored) { continue; }
-                    int length = codec.decode(data, packet.getLength());
+                    int length;
+                    try { length = codec.decode(data, packet.getLength()); }
+                    catch (IllegalArgumentException ignored) { continue; }
                     if (length > config.mtu || !PacketCodec.isIpv4(data, length) || !PacketCodec.addressedTo(data, config.address)) continue;
                     try {
                         int written = Os.write(tun.getFileDescriptor(), data, 0, length);

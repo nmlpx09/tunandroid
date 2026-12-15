@@ -4,7 +4,7 @@ Native Java Android client for the Linux [tundriver / tnet server](https://githu
 
 The app follows the phone's system light or dark appearance, including text, controls, dialogs and system bars.
 
-The app forwards IPv4 TUN packets as UDP datagrams using the wire format expected by tundriver. There is no handshake or traffic authentication. This is the existing tnet protocol, not WireGuard or OpenVPN. HTTPS remains necessary for sensitive traffic. IPv6 is blocked while the tunnel is active.
+The app forwards IPv4 TUN packets as UDP datagrams using the wire format expected by tundriver. Packets use a 16-byte HMAC-SHA256 tag, a 16-byte random salt and per-packet RC4-drop768 encryption, matching tundriver commit `8bc5467`. There is no handshake or replay protection. This is the existing tnet protocol, not WireGuard or OpenVPN. HTTPS remains necessary for sensitive traffic. IPv6 is blocked while the tunnel is active.
 
 ## Build and install
 
@@ -37,7 +37,7 @@ Configure the server address, tunnel subnet and UDP port in the tundriver deploy
 1. Enter the server's reachable numeric IPv4 address. Hostnames and IPv6 endpoints are not supported.
 2. Set the matching UDP port.
 3. Give the phone an unused address in the configured tunnel subnet.
-4. Enter an IPv4 DNS resolver reachable through the server, an MTU, and the matching tunnel key.
+4. Enter an IPv4 DNS resolver reachable through the server, an MTU (576–1440, default 1440), and the matching tunnel key.
 5. Tap **Connect**, acknowledge the protocol notice, and approve Android's VPN request. Notification permission is optional; granting it makes the foreground VPN notification visible in the drawer.
 6. Open an HTTPS website. Check that received bytes increase and the website sees the Linux server's public IP.
 
@@ -50,7 +50,7 @@ The tunnel can start even when the server is unreachable: UDP connect and TUN cr
 ./gradlew assembleDebug lintDebug
 ```
 
-The standalone JDK test checks protocol framing, packet round trips up to the server MTU, truncated/malformed IPv4 rejection, destination filtering and invalid configuration rejection. No Android SDK is needed for this test.
+The standalone JDK test checks an independent wire-format vector, authentication/tampering rejection, protocol framing, packet round trips up to the server MTU, truncated/malformed IPv4 rejection, destination filtering and invalid configuration rejection. No Android SDK is needed for this test.
 
 Device checks should cover: VPN consent, Wi-Fi/cellular forwarding, DNS, IPv6 blocking, notification disconnect, reconnect, permission revocation, and unreachable-server behavior. No live server connection or emulator test is included in the build checks.
 

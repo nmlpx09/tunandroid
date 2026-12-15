@@ -67,7 +67,12 @@ public final class MainActivity extends Activity {
         port = field(layout, "UDP port", "port", "69", true);
         address = field(layout, "Phone tunnel IPv4 address", "address", "", false);
         dns = field(layout, "DNS IPv4 address", "dns", "", false);
-        mtu = field(layout, "MTU", "mtu", "1468", true);
+        mtu = field(layout, "MTU", "mtu", "1440", true);
+        // Migrate profiles saved before the authenticated 32-byte packet header.
+        try {
+            if (Integer.parseInt(value(mtu)) > PacketCodec.MAX_MTU)
+                mtu.setText(String.valueOf(PacketCodec.MAX_MTU));
+        } catch (NumberFormatException ignored) {}
         key = field(layout, "Key", "key", "", false);
         key.setTransformationMethod(PasswordTransformationMethod.getInstance());
         showKey = new CheckBox(this);
@@ -99,7 +104,7 @@ public final class MainActivity extends Activity {
             }
             if (!prefs.getBoolean("obfuscationAccepted", false)) {
                 new AlertDialog.Builder(this).setTitle("About this tunnel")
-                        .setMessage("This tunnel does not authenticate traffic securely. Use HTTPS for sensitive data.")
+                        .setMessage("This tunnel uses tundriver packet encryption and HMAC authentication. Use HTTPS for sensitive data.")
                         .setPositiveButton("Continue", (dialog, which) -> {
                             prefs.edit().putBoolean("obfuscationAccepted", true).apply();
                             prepareVpn();
