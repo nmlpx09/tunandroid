@@ -43,6 +43,12 @@ Configure the server address, tunnel subnet and UDP port in the tundriver deploy
 
 The tunnel can start even when the server is unreachable: UDP connect and TUN creation do not verify the server. Status indicates whether any valid server traffic has arrived, not a continuous health check. The foreground notification or app can disconnect the VPN. Profiles are saved privately on the phone. A process restart does not reconnect automatically; always-on VPN is disabled. After switching between Wi-Fi and cellular, disconnect and reconnect if traffic stalls.
 
+## Export and import configuration
+
+After unlocking the app, use **Export configuration** to save the current form as a versioned JSON file with Android's file picker. All fields must be valid. The file includes the tunnel key in plain text: keep it private. The app password and protocol consent are excluded.
+
+Use **Import configuration** while disconnected to choose a file and confirm replacement of the saved tunnel profile. Invalid, unsupported or oversized files (over 64 KiB) leave settings unchanged. Import does not connect the VPN or change the app password.
+
 ## Verification
 
 ```sh

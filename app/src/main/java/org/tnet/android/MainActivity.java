@@ -5,6 +5,10 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.ActivityNotFoundException;
+import android.net.Uri;
+import java.io.InputStream;
+import java.io.OutputStream;
 import android.content.SharedPreferences;
 import android.net.VpnService;
 import android.os.Build;
@@ -29,7 +33,10 @@ import java.util.Locale;
 public final class MainActivity extends Activity {
     private static final String PASSWORD_SALT = "appPasswordSalt";
     private static final String PASSWORD_HASH = "appPasswordHash";
+    private static final int EXPORT_CONFIG = 3, IMPORT_CONFIG = 4;
     private static volatile boolean unlocked;
+    private String exportDocument;
+    private Button importConfig;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private EditText server, port, address, dns, mtu, key;
     private TextView status, traffic;
@@ -45,12 +52,14 @@ public final class MainActivity extends Activity {
             toggle.setEnabled(!TunnelService.stopping);
             for (EditText field : new EditText[]{server, port, address, dns, mtu, key}) field.setEnabled(!TunnelService.active);
             showKey.setEnabled(!TunnelService.active);
+            importConfig.setEnabled(!TunnelService.active && !TunnelService.stopping);
             handler.postDelayed(this, 750);
         }
     };
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         prefs = getSharedPreferences("profile", MODE_PRIVATE);
+        if (saved != null) exportDocument = saved.getString("exportDocument");
         if (unlocked) showMain(saved);
         else if (prefs.contains(PASSWORD_HASH)) showUnlock();
         else showPasswordSetup();
@@ -110,6 +119,18 @@ public final class MainActivity extends Activity {
                             prepareVpn();
                         }).setNegativeButton("Cancel", null).show();
             } else prepareVpn();
+        });
+        Button exportConfig = new Button(this);
+        exportConfig.setText("Export configuration");
+        layout.addView(exportConfig);
+        exportConfig.setOnClickListener(v -> exportConfig());
+        importConfig = new Button(this);
+        importConfig.setText("Import configuration");
+        layout.addView(importConfig);
+        importConfig.setOnClickListener(v -> {
+            if (TunnelService.active || TunnelService.stopping) return;
+            openDocument(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
+                    .addCategory(Intent.CATEGORY_OPENABLE), IMPORT_CONFIG);
         });
         setContentView(scroll);
         // Keep content clear of Android 15 system bars when targeting API 35.
@@ -196,6 +217,64 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == EXPORT_CONFIG) {
+            String document = exportDocument;
+            exportDocument = null;
+            if (result == RESULT_OK && data != null && data.getData() != null && document != null && unlocked) {
+                Uri uri = data.getData();
+                new Thread(() -> {
+                    try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
+                        if (output == null) throw new java.io.IOException();
+                        output.write(document.getBytes(StandardCharsets.UTF_8));
+                        output.flush();
+                    } catch (Exception e) {
+                        fileMessage("Export failed", "Could not write configuration file.");
+                        return;
+                    }
+                    fileMessage("Configuration exported", "The file contains your tunnel key. Keep it private.");
+                }, "config-export").start();
+            }
+            return;
+        }
+        if (request == IMPORT_CONFIG) {
+            if (result == RESULT_OK && data != null && data.getData() != null && unlocked && server != null) {
+                Uri uri = data.getData();
+                new Thread(() -> {
+                    final TunnelConfig config;
+                    try (InputStream input = getContentResolver().openInputStream(uri)) {
+                        if (input == null) throw new java.io.IOException();
+                        config = ConfigFile.decode(input);
+                    } catch (Exception e) {
+                        fileMessage("Import failed", "Cannot read a valid TunAndroid configuration (UTF-8 JSON, version 1, up to 64 KiB). Settings were not changed.");
+                        return;
+                    }
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        if (TunnelService.active || TunnelService.stopping) {
+                            fileMessage("Import configuration", "Disconnect the VPN before importing a configuration.");
+                            return;
+                        }
+                        new AlertDialog.Builder(this).setTitle("Replace configuration?")
+                                .setMessage("This will replace all tunnel settings, including the key. The app password stays unchanged.")
+                                .setNegativeButton("Cancel", null)
+                                .setPositiveButton("Import", (dialog, which) -> {
+                                    if (TunnelService.active || TunnelService.stopping) return;
+                                    saveProfile(config);
+                                    server.setText(config.server);
+                                    port.setText(String.valueOf(config.port));
+                                    address.setText(config.address);
+                                    dns.setText(config.dns);
+                                    mtu.setText(String.valueOf(config.mtu));
+                                    showKey.setChecked(false);
+                                    key.setText(config.key);
+                                    pending = null;
+                                    fileMessage("Configuration imported", "Settings saved. Tap Connect to start the VPN.");
+                                }).show();
+                    });
+                }, "config-import").start();
+            }
+            return;
+        }
         if (request == 1 && result == RESULT_OK) {
             try {
                 pending = new TunnelConfig(value(server), value(port), value(address), value(dns), value(mtu), value(key));
@@ -206,9 +285,7 @@ public final class MainActivity extends Activity {
     private void startTunnel() {
         if (pending == null || TunnelService.active) return;
         TunnelConfig config = pending;
-        prefs.edit().putString("server", config.server).putString("port", "" + config.port)
-                .putString("address", config.address).putString("dns", config.dns)
-                .putString("mtu", "" + config.mtu).putString("key", config.key).apply();
+        saveProfile(config);
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 2);
         startForegroundService(new Intent(this, TunnelService.class).setAction(TunnelService.CONNECT)
@@ -216,8 +293,44 @@ public final class MainActivity extends Activity {
                 .putExtra("address", config.address).putExtra("dns", config.dns)
                 .putExtra("mtu", "" + config.mtu).putExtra("key", config.key));
     }
+    private void saveProfile(TunnelConfig config) {
+        prefs.edit().putString("server", config.server).putString("port", "" + config.port)
+                .putString("address", config.address).putString("dns", config.dns)
+                .putString("mtu", "" + config.mtu).putString("key", config.key).apply();
+    }
+    private void exportConfig() {
+        final String document;
+        try {
+            document = ConfigFile.encode(new TunnelConfig(value(server), value(port), value(address),
+                    value(dns), value(mtu), value(key)));
+        } catch (Exception e) {
+            fileMessage("Export failed", "Check all tunnel settings before exporting.");
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("Export configuration?")
+                .setMessage("The JSON file will contain your tunnel key in plain text. Save it only to a trusted location.")
+                .setNegativeButton("Cancel", null).setPositiveButton("Export", (dialog, which) -> {
+                    exportDocument = document;
+                    openDocument(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json")
+                            .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, "tunandroid-config.json"), EXPORT_CONFIG);
+                }).show();
+    }
+    private void openDocument(Intent intent, int request) {
+        try { startActivityForResult(intent, request); }
+        catch (ActivityNotFoundException e) {
+            exportDocument = null;
+            fileMessage("Files unavailable", "No system file picker is available.");
+        }
+    }
+    private void fileMessage(String title, String message) {
+        runOnUiThread(() -> {
+            if (!isFinishing() && !isDestroyed())
+                new AlertDialog.Builder(this).setTitle(title).setMessage(message).setPositiveButton("OK", null).show();
+        });
+    }
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
+        state.putString("exportDocument", exportDocument);
         if (server == null) return;
         EditText[] fields = {server, port, address, dns, mtu, key};
         for (int i = 0; i < fields.length; i++) state.putString("field" + i, value(fields[i]));

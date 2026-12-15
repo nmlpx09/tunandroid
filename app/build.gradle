@@ -2,13 +2,17 @@ plugins { id 'com.android.application' }
 android {
     namespace 'org.tnet.android'
     compileSdk 35
+    useLibrary 'android.test.runner'
+    useLibrary 'android.test.base'
     defaultConfig {
         applicationId 'org.tnet.android'
         minSdk 26
         targetSdk 35
-        versionCode 2
-        versionName '1.1'
+        versionCode 3
+        versionName '1.2'
+        testInstrumentationRunner 'android.test.InstrumentationTestRunner'
     }
+    testBuildType project.findProperty('testBuildType') ?: 'debug'
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
