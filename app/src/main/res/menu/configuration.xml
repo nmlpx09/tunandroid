@@ -1,0 +1,4 @@
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/import_configuration" android:title="@string/import_configuration" />
+    <item android:id="@+id/export_configuration" android:title="@string/export_configuration" />
+</menu>

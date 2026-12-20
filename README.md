@@ -46,9 +46,9 @@ The tunnel can start even when the server is unreachable: UDP connect and TUN cr
 
 ## Export and import configuration
 
-After unlocking the app, use **Export configuration** to save the current form as a versioned JSON file with Android's file picker. All fields must be valid. The file includes the tunnel key in plain text: keep it private. The app password and protocol consent are excluded.
+After unlocking the app, open the **⋮** menu at the top right and choose **Export configuration** to save the current form as a versioned JSON file with Android's file picker. All fields must be valid. The file includes the tunnel key in plain text: keep it private. The app password and protocol consent are excluded.
 
-Use **Import configuration** while disconnected to choose a file and confirm replacement of the saved tunnel profile. Invalid, unsupported or oversized files (over 64 KiB) leave settings unchanged. Import does not connect the VPN or change the app password.
+Choose **Import configuration** from the same menu while disconnected to select a file and confirm replacement of the saved tunnel profile. The import menu item is disabled while the VPN is active or stopping. Invalid, unsupported or oversized files (over 64 KiB) leave settings unchanged. Import does not connect the VPN or change the app password.
 
 ## Verification
 

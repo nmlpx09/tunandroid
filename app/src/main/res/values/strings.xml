@@ -1,4 +1,7 @@
 <resources>
     <string name="connect">Connect</string>
     <string name="disconnect">Disconnect</string>
+    <string name="configuration_menu">Configuration menu</string>
+    <string name="import_configuration">Import configuration</string>
+    <string name="export_configuration">Export configuration</string>
 </resources>

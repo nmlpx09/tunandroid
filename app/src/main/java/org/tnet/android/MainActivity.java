@@ -10,6 +10,7 @@ import android.net.Uri;
 import java.io.InputStream;
 import java.io.OutputStream;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.Bundle;
@@ -18,10 +19,14 @@ import android.os.Looper;
 import android.text.InputType;
 import android.text.method.PasswordTransformationMethod;
 import android.util.Base64;
+import android.view.Gravity;
+import android.view.MenuItem;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.nio.charset.StandardCharsets;
@@ -36,7 +41,7 @@ public final class MainActivity extends Activity {
     private static final int EXPORT_CONFIG = 3, IMPORT_CONFIG = 4;
     private static volatile boolean unlocked;
     private String exportDocument;
-    private Button importConfig;
+    private MenuItem importConfig;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private EditText server, port, address, dns, mtu, key;
     private TextView status, traffic;
@@ -70,7 +75,37 @@ public final class MainActivity extends Activity {
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setPadding(dp(24), dp(30), dp(24), dp(30));
         scroll.addView(layout);
-        status = label(layout, TunnelService.status, 18, getColor(R.color.accent));
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        layout.addView(header, new LinearLayout.LayoutParams(-1, -2));
+        status = label(header, TunnelService.status, 18, getColor(R.color.accent));
+        status.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+        ImageButton menuButton = new ImageButton(this, null, android.R.attr.borderlessButtonStyle);
+        menuButton.setImageResource(R.drawable.ic_more_vert);
+        menuButton.setImageTintList(ColorStateList.valueOf(getColor(R.color.text_primary)));
+        menuButton.setContentDescription(getString(R.string.configuration_menu));
+        menuButton.setTooltipText(getString(R.string.configuration_menu));
+        header.addView(menuButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        PopupMenu menu = new PopupMenu(this, menuButton, Gravity.END);
+        menu.inflate(R.menu.configuration);
+        importConfig = menu.getMenu().findItem(R.id.import_configuration);
+        menu.setOnMenuItemClickListener(item -> {
+            if (item.getItemId() == R.id.export_configuration) {
+                exportConfig();
+                return true;
+            }
+            if (item.getItemId() == R.id.import_configuration) {
+                if (!TunnelService.active && !TunnelService.stopping)
+                    openDocument(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
+                            .addCategory(Intent.CATEGORY_OPENABLE), IMPORT_CONFIG);
+                return true;
+            }
+            return false;
+        });
+        menuButton.setOnClickListener(v -> {
+            importConfig.setEnabled(!TunnelService.active && !TunnelService.stopping);
+            menu.show();
+        });
         traffic = label(layout, "", 13, getColor(R.color.text_secondary));
         server = field(layout, "Server IPv4 address", "server", "", false);
         port = field(layout, "UDP port", "port", "69", true);
@@ -119,18 +154,6 @@ public final class MainActivity extends Activity {
                             prepareVpn();
                         }).setNegativeButton("Cancel", null).show();
             } else prepareVpn();
-        });
-        Button exportConfig = new Button(this);
-        exportConfig.setText("Export configuration");
-        layout.addView(exportConfig);
-        exportConfig.setOnClickListener(v -> exportConfig());
-        importConfig = new Button(this);
-        importConfig.setText("Import configuration");
-        layout.addView(importConfig);
-        importConfig.setOnClickListener(v -> {
-            if (TunnelService.active || TunnelService.stopping) return;
-            openDocument(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
-                    .addCategory(Intent.CATEGORY_OPENABLE), IMPORT_CONFIG);
         });
         setContentView(scroll);
         // Keep content clear of Android 15 system bars when targeting API 35.
