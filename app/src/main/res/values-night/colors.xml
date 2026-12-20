@@ -1,5 +1,7 @@
 <resources>
     <color name="background">#121A17</color>
+    <color name="surface">#1A2620</color>
+    <color name="outline">#36483E</color>
     <color name="text_primary">#E3EEE8</color>
     <color name="text_secondary">#B3C3BA</color>
     <color name="accent">#80CBC4</color>

@@ -1,4 +1,4 @@
-# TunAndroid
+# Chaos Tunnel
 
 Native Java Android client for the Linux [tundriver / tnet server](https://github.com/nmlpx09/tundriver). Android 8.0+; no root, native libraries or runtime dependencies. The Linux machine runs the server; the Android phone connects as a VPN client.
 
@@ -35,6 +35,8 @@ Before running `sudo tun c`, configure the server UDP port and shared key in `/e
 
 ## Connect the phone
 
+On first launch, set and confirm an app PIN of 4–12 digits. Unlock uses a masked input window with a shuffled numeric keypad. Digits stay in place while typing and are reshuffled for each new attempt and after an incorrect PIN. Clear and backspace buttons edit the input without opening the system keyboard. Existing passwords remain unchanged; profiles created before PIN setup can use **Use existing text password** for passwords containing letters or symbols. The app PIN is separate from the tunnel key.
+
 1. Enter the server's reachable numeric IPv4 address. Hostnames and IPv6 endpoints are not supported.
 2. Set the matching UDP port.
 3. Give the phone an unused address in the configured tunnel subnet.
@@ -48,6 +50,8 @@ The tunnel can start even when the server is unreachable: UDP connect and TUN cr
 
 After unlocking the app, open the **⋮** menu at the top right and choose **Export configuration** to save the current form as a versioned JSON file with Android's file picker. All fields must be valid. The file includes the tunnel key in plain text: keep it private. The app password and protocol consent are excluded.
 
+If Android restarts the app while the file picker is open, unlock the app again to finish the pending export. Invalid settings are reported with the field that needs correction.
+
 Choose **Import configuration** from the same menu while disconnected to select a file and confirm replacement of the saved tunnel profile. The import menu item is disabled while the VPN is active or stopping. Invalid, unsupported or oversized files (over 64 KiB) leave settings unchanged. Import does not connect the VPN or change the app password.
 
 ## Verification
@@ -57,7 +61,7 @@ Choose **Import configuration** from the same menu while disconnected to select 
 ./gradlew assembleDebug lintDebug
 ```
 
-The standalone JDK test checks independent wire-format vectors (including a UTF-8 key), authentication/tampering rejection, protocol framing, packet round trips for every size from 1 to 1444 bytes, recovery after rejected packets, truncated/malformed IPv4 rejection, destination filtering and invalid configuration rejection. The vectors were generated with Python cryptography/OpenSSL using the server's key derivation and framing. No Android SDK is needed for this test.
+The standalone JDK tests check independent wire-format vectors (including a UTF-8 key), authentication/tampering rejection, protocol framing, packet round trips for every size from 1 to 1444 bytes, recovery after rejected packets, truncated/malformed IPv4 rejection, destination filtering and invalid configuration rejection. They also check keypad permutations, input masking, editing, length limits and reshuffling between attempts. The vectors were generated with Python cryptography/OpenSSL using the server's key derivation and framing. No Android SDK is needed for these tests.
 
 Device checks should cover: VPN consent, Wi-Fi/cellular forwarding, DNS, IPv6 blocking, notification disconnect, reconnect, permission revocation, and unreachable-server behavior. No live server connection or emulator test is included in the build checks.
 

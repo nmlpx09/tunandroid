@@ -1,0 +1,9 @@
+<resources>
+    <item name="pin_display" type="id" />
+    <item name="pin_error" type="id" />
+    <item name="pin_keyboard" type="id" />
+    <item name="pin_clear" type="id" />
+    <item name="pin_delete" type="id" />
+    <item name="pin_submit" type="id" />
+    <item name="pin_alternative" type="id" />
+</resources>

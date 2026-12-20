@@ -1,7 +1,27 @@
 <resources>
+    <string name="app_name">Chaos Tunnel</string>
     <string name="connect">Connect</string>
     <string name="disconnect">Disconnect</string>
     <string name="configuration_menu">Configuration menu</string>
     <string name="import_configuration">Import configuration</string>
     <string name="export_configuration">Export configuration</string>
+    <string name="set_pin">Set app PIN</string>
+    <string name="set_pin_hint">Choose 4–12 digits. The keypad order changes between attempts.</string>
+    <string name="confirm_pin">Confirm PIN</string>
+    <string name="confirm_pin_hint">Enter the same digits again.</string>
+    <string name="enter_pin">Enter PIN</string>
+    <string name="enter_pin_hint">Use the shuffled keypad to unlock.</string>
+    <string name="continue_pin">Continue</string>
+    <string name="save_pin">Save PIN</string>
+    <string name="unlock">Unlock</string>
+    <string name="pin_too_short">Use at least 4 digits.</string>
+    <string name="pins_do_not_match">PINs did not match. Choose your PIN again.</string>
+    <string name="wrong_pin">Incorrect PIN. Try again.</string>
+    <string name="wrong_password">Incorrect password. Try again.</string>
+    <string name="clear_pin">C</string>
+    <string name="delete_pin_symbol">⌫</string>
+    <string name="delete_pin_digit">Delete last digit</string>
+    <string name="pin_digits_entered">Digits entered: %1$d</string>
+    <string name="use_text_password">Use existing text password</string>
+    <string name="use_pin_keypad">Use numeric keypad</string>
 </resources>

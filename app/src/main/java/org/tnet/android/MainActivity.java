@@ -21,6 +21,8 @@ import android.text.method.PasswordTransformationMethod;
 import android.util.Base64;
 import android.view.Gravity;
 import android.view.MenuItem;
+import android.view.View;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -38,9 +40,10 @@ import java.util.Locale;
 public final class MainActivity extends Activity {
     private static final String PASSWORD_SALT = "appPasswordSalt";
     private static final String PASSWORD_HASH = "appPasswordHash";
+    private static final String PASSWORD_PIN = "appPasswordIsPin";
     private static final int EXPORT_CONFIG = 3, IMPORT_CONFIG = 4;
     private static volatile boolean unlocked;
-    private String exportDocument;
+    private PendingExport export = new PendingExport(null, null);
     private MenuItem importConfig;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private EditText server, port, address, dns, mtu, key;
@@ -64,12 +67,14 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         prefs = getSharedPreferences("profile", MODE_PRIVATE);
-        if (saved != null) exportDocument = saved.getString("exportDocument");
+        if (saved != null)
+            export = new PendingExport(saved.getString("exportDocument"), saved.getString("exportDestination"));
         if (unlocked) showMain(saved);
         else if (prefs.contains(PASSWORD_HASH)) showUnlock();
         else showPasswordSetup();
     }
     private void showMain(Bundle saved) {
+        hideKeyboard();
         ScrollView scroll = new ScrollView(this);
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
@@ -164,65 +169,109 @@ public final class MainActivity extends Activity {
         });
         handler.removeCallbacks(refresh);
         handler.post(refresh);
+        finishPendingExport();
     }
     private void showPasswordSetup() {
-        ScrollView scroll = authScroll();
-        LinearLayout layout = (LinearLayout) scroll.getChildAt(0);
-        label(layout, "Set app password", 18, getColor(R.color.accent));
-        EditText password = passwordField(layout, "Password");
-        EditText repeat = passwordField(layout, "Repeat password");
-        Button save = new Button(this);
-        save.setText("Save");
-        layout.addView(save);
-        save.setOnClickListener(v -> {
-            String first = value(password);
-            if (first.isEmpty()) {
-                new AlertDialog.Builder(this).setTitle("Check password").setMessage("Password must not be empty").setPositiveButton("OK", null).show();
-                return;
+        PinEntryView entry = new PinEntryView(this, 12);
+        entry.setPrompt(R.string.set_pin, R.string.set_pin_hint, R.string.continue_pin);
+        String[] first = {null};
+        entry.setOnSubmitListener(pin -> {
+            if (first[0] == null) {
+                if (pin.length() < 4) {
+                    entry.showError(R.string.pin_too_short);
+                    return;
+                }
+                first[0] = pin;
+                entry.setPrompt(R.string.confirm_pin, R.string.confirm_pin_hint, R.string.save_pin);
+            } else if (!first[0].equals(pin)) {
+                first[0] = null;
+                entry.setPrompt(R.string.set_pin, R.string.set_pin_hint, R.string.continue_pin);
+                entry.showError(R.string.pins_do_not_match);
+            } else {
+                String salt = randomSalt();
+                prefs.edit().putString(PASSWORD_SALT, salt).putString(PASSWORD_HASH, passwordHash(salt, pin))
+                        .putBoolean(PASSWORD_PIN, true).apply();
+                first[0] = null;
+                entry.reset();
+                unlocked = true;
+                showMain(null);
             }
-            if (!first.equals(value(repeat))) {
-                new AlertDialog.Builder(this).setTitle("Check password").setMessage("Passwords do not match").setPositiveButton("OK", null).show();
-                return;
-            }
-            String salt = randomSalt();
-            prefs.edit().putString(PASSWORD_SALT, salt).putString(PASSWORD_HASH, passwordHash(salt, first)).apply();
-            unlocked = true;
-            showMain(null);
         });
-        setContentView(scroll);
+        showAuthWindow(entry);
     }
     private void showUnlock() {
-        ScrollView scroll = authScroll();
-        LinearLayout layout = (LinearLayout) scroll.getChildAt(0);
+        PinEntryView entry = new PinEntryView(this, prefs.getBoolean(PASSWORD_PIN, false) ? 12 : 0);
+        entry.setPrompt(R.string.enter_pin, R.string.enter_pin_hint, R.string.unlock);
+        entry.setOnSubmitListener(pin -> {
+            String salt = prefs.getString(PASSWORD_SALT, "");
+            String expected = prefs.getString(PASSWORD_HASH, "");
+            if (expected.equals(passwordHash(salt, pin))) {
+                entry.reset();
+                unlocked = true;
+                showMain(null);
+            } else entry.showError(R.string.wrong_pin);
+        });
+        // Existing profiles may use letters or symbols; keep their original login available.
+        if (!prefs.getBoolean(PASSWORD_PIN, false))
+            entry.setAlternativeAction(R.string.use_text_password, this::showTextUnlock);
+        showAuthWindow(entry);
+    }
+    private void showTextUnlock() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
         label(layout, "Enter password", 18, getColor(R.color.accent));
         EditText password = passwordField(layout, "Password");
         Button unlock = new Button(this);
-        unlock.setText("Unlock");
+        unlock.setText(R.string.unlock);
         layout.addView(unlock);
         unlock.setOnClickListener(v -> {
             String salt = prefs.getString(PASSWORD_SALT, "");
             String expected = prefs.getString(PASSWORD_HASH, "");
             if (expected.equals(passwordHash(salt, value(password)))) {
+                password.setText("");
                 unlocked = true;
                 showMain(null);
             } else {
-                new AlertDialog.Builder(this).setTitle("Check password").setMessage("Wrong password").setPositiveButton("OK", null).show();
+                password.setText("");
+                password.setError(getString(R.string.wrong_password));
             }
         });
-        setContentView(scroll);
+        Button numeric = new Button(this, null, android.R.attr.borderlessButtonStyle);
+        numeric.setText(R.string.use_pin_keypad);
+        numeric.setTextColor(getColor(R.color.accent));
+        layout.addView(numeric);
+        numeric.setOnClickListener(v -> {
+            password.setText("");
+            showUnlock();
+        });
+        showAuthWindow(layout);
     }
-    private ScrollView authScroll() {
+    private void showAuthWindow(LinearLayout content) {
+        hideKeyboard();
         ScrollView scroll = new ScrollView(this);
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(dp(24), dp(30), dp(24), dp(30));
-        scroll.addView(layout);
+        scroll.setFillViewport(true);
+        LinearLayout frame = new LinearLayout(this);
+        frame.setOrientation(LinearLayout.VERTICAL);
+        frame.setGravity(Gravity.CENTER);
+        frame.setPadding(dp(24), dp(24), dp(24), dp(24));
+        scroll.addView(frame);
+        content.setBackgroundResource(R.drawable.pin_window);
+        content.setElevation(dp(4));
+        content.setPadding(dp(20), dp(20), dp(20), dp(20));
+        int width = Math.min(dp(360), getResources().getDisplayMetrics().widthPixels - dp(48));
+        frame.addView(content, new LinearLayout.LayoutParams(width, -2));
         scroll.setOnApplyWindowInsetsListener((view, insets) -> {
             view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
                     insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
             return insets;
         });
-        return scroll;
+        setContentView(scroll);
+    }
+    private void hideKeyboard() {
+        View focused = getCurrentFocus();
+        InputMethodManager keyboard = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (focused != null && keyboard != null)
+            keyboard.hideSoftInputFromWindow(focused.getWindowToken(), 0);
     }
     private EditText passwordField(LinearLayout layout, String title) {
         label(layout, title, 14, getColor(R.color.text_secondary));
@@ -230,6 +279,7 @@ public final class MainActivity extends Activity {
         view.setSingleLine(true);
         view.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         view.setTransformationMethod(PasswordTransformationMethod.getInstance());
+        view.setSaveEnabled(false);
         layout.addView(view, new LinearLayout.LayoutParams(-1, dp(52)));
         return view;
     }
@@ -241,22 +291,21 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request == EXPORT_CONFIG) {
-            String document = exportDocument;
-            exportDocument = null;
-            if (result == RESULT_OK && data != null && data.getData() != null && document != null && unlocked) {
-                Uri uri = data.getData();
-                new Thread(() -> {
-                    try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
-                        if (output == null) throw new java.io.IOException();
-                        output.write(document.getBytes(StandardCharsets.UTF_8));
-                        output.flush();
-                    } catch (Exception e) {
-                        fileMessage("Export failed", "Could not write configuration file.");
-                        return;
-                    }
-                    fileMessage("Configuration exported", "The file contains your tunnel key. Keep it private.");
-                }, "config-export").start();
+            if (result != RESULT_OK) {
+                export.clear();
+                return;
             }
+            if (data == null || data.getData() == null) {
+                export.clear();
+                fileMessage("Export failed", "The file picker did not return a destination. Please try again.");
+                return;
+            }
+            if (!export.selectDestination(data.getData().toString())) {
+                fileMessage("Export interrupted", "The configuration to export is no longer available. Please start export again.");
+                return;
+            }
+            if (unlocked) finishPendingExport();
+            else fileMessage("Unlock to finish export", "Enter your app PIN or password to finish saving the configuration.");
             return;
         }
         if (request == IMPORT_CONFIG) {
@@ -268,7 +317,7 @@ public final class MainActivity extends Activity {
                         if (input == null) throw new java.io.IOException();
                         config = ConfigFile.decode(input);
                     } catch (Exception e) {
-                        fileMessage("Import failed", "Cannot read a valid TunAndroid configuration (UTF-8 JSON, version 1, up to 64 KiB). Settings were not changed.");
+                        fileMessage("Import failed", "Cannot read a valid configuration file (UTF-8 JSON, version 1, up to 64 KiB). Settings were not changed.");
                         return;
                     }
                     runOnUiThread(() -> {
@@ -326,23 +375,44 @@ public final class MainActivity extends Activity {
         try {
             document = ConfigFile.encode(new TunnelConfig(value(server), value(port), value(address),
                     value(dns), value(mtu), value(key)));
-        } catch (Exception e) {
+        } catch (IllegalArgumentException e) {
+            fileMessage("Check settings", e.getMessage());
+            return;
+        } catch (org.json.JSONException e) {
             fileMessage("Export failed", "Check all tunnel settings before exporting.");
             return;
         }
         new AlertDialog.Builder(this).setTitle("Export configuration?")
                 .setMessage("The JSON file will contain your tunnel key in plain text. Save it only to a trusted location.")
                 .setNegativeButton("Cancel", null).setPositiveButton("Export", (dialog, which) -> {
-                    exportDocument = document;
+                    export.start(document);
                     openDocument(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json")
                             .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, "tunandroid-config.json"), EXPORT_CONFIG);
                 }).show();
     }
+    private void finishPendingExport() {
+        PendingExport.Job job = export.take(unlocked);
+        if (job == null) return;
+        new Thread(() -> {
+            try (OutputStream output = getContentResolver().openOutputStream(Uri.parse(job.destination), "w")) {
+                if (output == null) throw new java.io.IOException();
+                output.write(job.document.getBytes(StandardCharsets.UTF_8));
+                output.flush();
+            } catch (Exception e) {
+                fileMessage("Export failed", "Could not write the configuration. Choose a writable location and try again.");
+                return;
+            }
+            fileMessage("Configuration exported", "The file contains your tunnel key. Keep it private.");
+        }, "config-export").start();
+    }
     private void openDocument(Intent intent, int request) {
         try { startActivityForResult(intent, request); }
         catch (ActivityNotFoundException e) {
-            exportDocument = null;
+            if (request == EXPORT_CONFIG) export.clear();
             fileMessage("Files unavailable", "No system file picker is available.");
+        } catch (SecurityException e) {
+            if (request == EXPORT_CONFIG) export.clear();
+            fileMessage("Files unavailable", "The system file picker could not be opened.");
         }
     }
     private void fileMessage(String title, String message) {
@@ -353,7 +423,8 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
-        state.putString("exportDocument", exportDocument);
+        state.putString("exportDocument", export.document());
+        state.putString("exportDestination", export.destination());
         if (server == null) return;
         EditText[] fields = {server, port, address, dns, mtu, key};
         for (int i = 0; i < fields.length; i++) state.putString("field" + i, value(fields[i]));
