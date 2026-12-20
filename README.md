@@ -37,6 +37,8 @@ Before running `sudo tun c`, configure the server UDP port and shared key in `/e
 
 On first launch, set and confirm an app PIN of 4–12 digits. Unlock uses a masked input window with a shuffled numeric keypad. Digits stay in place while typing and are reshuffled for each new attempt and after an incorrect PIN. Clear and backspace buttons edit the input without opening the system keyboard. Existing passwords remain unchanged; profiles created before PIN setup can use **Use existing text password** for passwords containing letters or symbols. The app PIN is separate from the tunnel key.
 
+Press the system Back button or complete the Back gesture from the main screen to lock the app and return to PIN entry. The VPN keeps running, and form edits are restored after unlocking with the key hidden. Back from the locked screen follows normal system navigation.
+
 1. Enter the server's reachable numeric IPv4 address. Hostnames and IPv6 endpoints are not supported.
 2. Set the matching UDP port.
 3. Give the phone an unused address in the configured tunnel subnet.

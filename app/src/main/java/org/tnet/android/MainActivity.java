@@ -23,6 +23,8 @@ import android.view.Gravity;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.inputmethod.InputMethodManager;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -44,6 +46,8 @@ public final class MainActivity extends Activity {
     private static final int EXPORT_CONFIG = 3, IMPORT_CONFIG = 4;
     private static volatile boolean unlocked;
     private PendingExport export = new PendingExport(null, null);
+    private Bundle lockedForm;
+    private OnBackInvokedCallback lockBackCallback;
     private MenuItem importConfig;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private EditText server, port, address, dns, mtu, key;
@@ -54,6 +58,7 @@ public final class MainActivity extends Activity {
     private TunnelConfig pending;
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
+            if (!unlocked || toggle == null) return;
             status.setText(TunnelService.status);
             traffic.setText(String.format(Locale.US, "Sent %.1f KB    •    Received %.1f KB", TunnelService.sent / 1024.0, TunnelService.received / 1024.0));
             toggle.setText(TunnelService.active ? R.string.disconnect : R.string.connect);
@@ -67,14 +72,19 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         prefs = getSharedPreferences("profile", MODE_PRIVATE);
-        if (saved != null)
+        if (saved != null) {
             export = new PendingExport(saved.getString("exportDocument"), saved.getString("exportDestination"));
+            lockedForm = saved.getBundle("lockedForm");
+            if (lockedForm == null && saved.containsKey("field0")) lockedForm = saved;
+        }
         if (unlocked) showMain(saved);
         else if (prefs.contains(PASSWORD_HASH)) showUnlock();
         else showPasswordSetup();
     }
     private void showMain(Bundle saved) {
         hideKeyboard();
+        if (saved == null || !saved.containsKey("field0")) saved = lockedForm;
+        lockedForm = null;
         ScrollView scroll = new ScrollView(this);
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
@@ -141,6 +151,7 @@ public final class MainActivity extends Activity {
         toggle.setText(R.string.connect);
         layout.addView(toggle);
         toggle.setOnClickListener(v -> {
+            if (!unlocked) return;
             if (TunnelService.active) {
                 startService(new Intent(this, TunnelService.class).setAction(TunnelService.DISCONNECT));
                 return;
@@ -169,7 +180,43 @@ public final class MainActivity extends Activity {
         });
         handler.removeCallbacks(refresh);
         handler.post(refresh);
+        setBackLockEnabled(true);
         finishPendingExport();
+    }
+    private void lockApp() {
+        if (server != null) {
+            lockedForm = captureForm();
+            lockedForm.putBoolean("showKey", false);
+            showKey.setChecked(false);
+            key.setText("");
+        }
+        unlocked = false;
+        handler.removeCallbacks(refresh);
+        pending = null;
+        export.clear();
+        hideKeyboard();
+        server = port = address = dns = mtu = key = null;
+        status = traffic = null;
+        toggle = null;
+        showKey = null;
+        importConfig = null;
+        if (prefs.contains(PASSWORD_HASH)) showUnlock();
+        else showPasswordSetup();
+    }
+    private void setBackLockEnabled(boolean enabled) {
+        if (Build.VERSION.SDK_INT < 33) return;
+        if (enabled && lockBackCallback == null) {
+            lockBackCallback = this::lockApp;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, lockBackCallback);
+        } else if (!enabled && lockBackCallback != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(lockBackCallback);
+            lockBackCallback = null;
+        }
+    }
+    @Override public void onBackPressed() {
+        if (unlocked) lockApp();
+        else super.onBackPressed();
     }
     private void showPasswordSetup() {
         PinEntryView entry = new PinEntryView(this, 12);
@@ -247,6 +294,7 @@ public final class MainActivity extends Activity {
         showAuthWindow(layout);
     }
     private void showAuthWindow(LinearLayout content) {
+        setBackLockEnabled(false);
         hideKeyboard();
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -284,6 +332,7 @@ public final class MainActivity extends Activity {
         return view;
     }
     private void prepareVpn() {
+        if (!unlocked || pending == null) return;
         Intent consent = VpnService.prepare(this);
         if (consent != null) startActivityForResult(consent, 1);
         else startTunnel();
@@ -321,7 +370,7 @@ public final class MainActivity extends Activity {
                         return;
                     }
                     runOnUiThread(() -> {
-                        if (isFinishing() || isDestroyed()) return;
+                        if (isFinishing() || isDestroyed() || !unlocked || server == null) return;
                         if (TunnelService.active || TunnelService.stopping) {
                             fileMessage("Import configuration", "Disconnect the VPN before importing a configuration.");
                             return;
@@ -330,7 +379,7 @@ public final class MainActivity extends Activity {
                                 .setMessage("This will replace all tunnel settings, including the key. The app password stays unchanged.")
                                 .setNegativeButton("Cancel", null)
                                 .setPositiveButton("Import", (dialog, which) -> {
-                                    if (TunnelService.active || TunnelService.stopping) return;
+                                    if (!unlocked || server == null || TunnelService.active || TunnelService.stopping) return;
                                     saveProfile(config);
                                     server.setText(config.server);
                                     port.setText(String.valueOf(config.port));
@@ -347,7 +396,7 @@ public final class MainActivity extends Activity {
             }
             return;
         }
-        if (request == 1 && result == RESULT_OK) {
+        if (request == 1 && result == RESULT_OK && unlocked && server != null) {
             try {
                 pending = new TunnelConfig(value(server), value(port), value(address), value(dns), value(mtu), value(key));
                 startTunnel();
@@ -355,7 +404,7 @@ public final class MainActivity extends Activity {
         }
     }
     private void startTunnel() {
-        if (pending == null || TunnelService.active) return;
+        if (!unlocked || pending == null || TunnelService.active) return;
         TunnelConfig config = pending;
         saveProfile(config);
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
@@ -371,6 +420,7 @@ public final class MainActivity extends Activity {
                 .putString("mtu", "" + config.mtu).putString("key", config.key).apply();
     }
     private void exportConfig() {
+        if (!unlocked || server == null) return;
         final String document;
         try {
             document = ConfigFile.encode(new TunnelConfig(value(server), value(port), value(address),
@@ -385,6 +435,7 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Export configuration?")
                 .setMessage("The JSON file will contain your tunnel key in plain text. Save it only to a trusted location.")
                 .setNegativeButton("Cancel", null).setPositiveButton("Export", (dialog, which) -> {
+                    if (!unlocked || server == null) return;
                     export.start(document);
                     openDocument(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json")
                             .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, "tunandroid-config.json"), EXPORT_CONFIG);
@@ -425,19 +476,30 @@ public final class MainActivity extends Activity {
         super.onSaveInstanceState(state);
         state.putString("exportDocument", export.document());
         state.putString("exportDestination", export.destination());
-        if (server == null) return;
+        if (server != null) state.putAll(captureForm());
+        else if (lockedForm != null) state.putBundle("lockedForm", lockedForm);
+    }
+    private Bundle captureForm() {
+        Bundle state = new Bundle();
         EditText[] fields = {server, port, address, dns, mtu, key};
         for (int i = 0; i < fields.length; i++) state.putString("field" + i, value(fields[i]));
         state.putBoolean("showKey", showKey.isChecked());
+        return state;
     }
     @Override protected void onResume() {
         super.onResume();
-        if (toggle != null) {
+        if (!unlocked && toggle != null) lockApp();
+        else if (toggle != null) {
             handler.removeCallbacks(refresh);
             handler.post(refresh);
         }
     }
     @Override protected void onPause() { handler.removeCallbacks(refresh); super.onPause(); }
+    @Override protected void onDestroy() {
+        handler.removeCallbacks(refresh);
+        setBackLockEnabled(false);
+        super.onDestroy();
+    }
     private String randomSalt() {
         byte[] salt = new byte[16];
         new SecureRandom().nextBytes(salt);

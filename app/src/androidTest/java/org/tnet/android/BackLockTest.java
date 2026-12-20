@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: GPL-2.0
+package org.tnet.android;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.os.Bundle;
+import android.os.Looper;
+import android.test.ActivityUnitTestCase;
+import android.test.UiThreadTest;
+import android.view.ContextThemeWrapper;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.List;
+
+/** Each activity gets separate preferences; the installed profile is never read or changed. */
+@SuppressWarnings("deprecation")
+public final class BackLockTest extends ActivityUnitTestCase<MainActivity> {
+    public BackLockTest() { super(MainActivity.class); }
+
+    private MainActivity createActivity() {
+        Context target = getInstrumentation().getTargetContext();
+        String prefix = "back-lock-test-" + System.nanoTime() + "-";
+        Context isolated = new ContextWrapper(target) {
+            @Override public SharedPreferences getSharedPreferences(String name, int mode) {
+                return super.getSharedPreferences(prefix + name, mode);
+            }
+        };
+        setActivityContext(new ContextThemeWrapper(isolated, R.style.AppTheme));
+        return startActivity(new Intent(target, MainActivity.class), null, null);
+    }
+    private List<View> views(View root) {
+        List<View> result = new ArrayList<>();
+        result.add(root);
+        if (root instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) root;
+            for (int i = 0; i < group.getChildCount(); i++) result.addAll(views(group.getChildAt(i)));
+        }
+        return result;
+    }
+    private void enterPin(MainActivity activity, String value) {
+        for (char digit : value.toCharArray()) {
+            boolean pressed = false;
+            for (View view : views(activity.findViewById(R.id.pin_keyboard))) {
+                if (view instanceof Button && ((Button) view).getText().toString().equals(String.valueOf(digit))) {
+                    view.performClick();
+                    pressed = true;
+                    break;
+                }
+            }
+            assertTrue("Digit must be present", pressed);
+        }
+        activity.findViewById(R.id.pin_submit).performClick();
+    }
+    private List<EditText> fields(MainActivity activity) {
+        List<EditText> result = new ArrayList<>();
+        for (View view : views(activity.getWindow().getDecorView()))
+            if (view instanceof EditText) result.add((EditText) view);
+        return result;
+    }
+    private void setUpPin(MainActivity activity) {
+        enterPin(activity, "0123");
+        enterPin(activity, "0123");
+        assertEquals(6, fields(activity).size());
+    }
+    @UiThreadTest
+    public void testBackLocksAndRestoresDraftOnlyAfterUnlock() {
+        MainActivity activity = createActivity();
+        setUpPin(activity);
+        List<EditText> fields = fields(activity);
+        fields.get(0).setText("192.0.2.123");
+        fields.get(5).setText("fixture tunnel key");
+        for (View view : views(activity.getWindow().getDecorView()))
+            if (view instanceof CheckBox) ((CheckBox) view).setChecked(true);
+        boolean vpnActive = TunnelService.active;
+        activity.onBackPressed();
+        assertNotNull(activity.findViewById(R.id.pin_keyboard));
+        assertTrue(fields(activity).isEmpty());
+        assertEquals(vpnActive, TunnelService.active);
+        activity.onResume();
+        assertNotNull(activity.findViewById(R.id.pin_keyboard));
+        Bundle state = new Bundle();
+        activity.onSaveInstanceState(state);
+        assertNotNull(state.getBundle("lockedForm"));
+        assertFalse(state.getBundle("lockedForm").getBoolean("showKey"));
+        enterPin(activity, "0123");
+        assertEquals("192.0.2.123", fields(activity).get(0).getText().toString());
+        assertEquals("fixture tunnel key", fields(activity).get(5).getText().toString());
+        for (View view : views(activity.getWindow().getDecorView()))
+            if (view instanceof CheckBox) assertFalse(((CheckBox) view).isChecked());
+        activity.onBackPressed();
+        assertNotNull(activity.findViewById(R.id.pin_keyboard));
+    }
+    @UiThreadTest
+    public void testWrongPinAndLateVpnConsentCannotReopenLockedForm() {
+        MainActivity activity = createActivity();
+        setUpPin(activity);
+        activity.onBackPressed();
+        enterPin(activity, "9999");
+        assertNotNull(activity.findViewById(R.id.pin_keyboard));
+        assertEquals(activity.getString(R.string.wrong_pin),
+                ((TextView) activity.findViewById(R.id.pin_error)).getText().toString());
+        activity.onActivityResult(1, Activity.RESULT_OK, new Intent());
+        activity.onResume();
+        assertTrue(fields(activity).isEmpty());
+        assertNotNull(activity.findViewById(R.id.pin_keyboard));
+    }
+    @Override protected void tearDown() throws Exception {
+        Runnable lock = () -> {
+            if (getActivity() != null && !fields(getActivity()).isEmpty()) getActivity().onBackPressed();
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) lock.run();
+        else getInstrumentation().runOnMainSync(lock);
+        super.tearDown();
+    }
+}
