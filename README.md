@@ -4,7 +4,7 @@ Native Java Android client for the Linux [tundriver / tnet server](https://githu
 
 The app follows the phone's system light or dark appearance, including text, controls, dialogs and system bars.
 
-The app forwards IPv4 TUN packets as UDP datagrams using the wire format expected by tundriver. Packets use a 16-byte HMAC-SHA256 tag, a 16-byte random salt and per-packet RC4-drop768 encryption, matching tundriver commit `8bc5467`. There is no handshake or replay protection. This is the existing tnet protocol, not WireGuard or OpenVPN. HTTPS remains necessary for sensitive traffic. IPv6 is blocked while the tunnel is active.
+The app forwards IPv4 TUN packets as encrypted, authenticated UDP datagrams, matching tundriver commit `068b1be`. The wire format is `nonce[12] | tag[16] | ciphertext`; key derivation matches the server and uses the UTF-8 tunnel key, with no additional authenticated data. A fresh nonce is generated for each outgoing packet. Version 1.3 requires a server compatible with this packet format and is incompatible with the older protocol. There is no handshake or replay protection. HTTPS remains necessary for sensitive traffic. IPv6 is blocked while the tunnel is active.
 
 ## Build and install
 
@@ -26,18 +26,19 @@ git clone https://github.com/nmlpx09/tundriver.git
 cd tundriver
 make server
 sudo make install_module
+sudo make install_modprobe
 sudo make install_server
 sudo tun c
 ```
 
-Configure the server address, tunnel subnet and UDP port in the tundriver deployment. Permit the chosen UDP port in the host and cloud firewalls, and forward it to the server if it is behind a router. If the host's forwarding policy drops traffic, permit forwarding from the tunnel interface to the outbound interface and established return traffic.
+Before running `sudo tun c`, configure the server UDP port and shared key in `/etc/modprobe.d/tnet.conf` as described in the tundriver instructions; keep the file owned by root with mode `0600`. The `install_modprobe` target overwrites this file with a template, so preserve existing settings when updating. Configure the tunnel subnet in the deployment. Permit the chosen UDP port in the host and cloud firewalls, and forward it to the server if it is behind a router. If the host's forwarding policy drops traffic, permit forwarding from the tunnel interface to the outbound interface and established return traffic.
 
 ## Connect the phone
 
 1. Enter the server's reachable numeric IPv4 address. Hostnames and IPv6 endpoints are not supported.
 2. Set the matching UDP port.
 3. Give the phone an unused address in the configured tunnel subnet.
-4. Enter an IPv4 DNS resolver reachable through the server, an MTU (576–1440, default 1440), and the matching tunnel key.
+4. Enter an IPv4 DNS resolver reachable through the server, an MTU (576–1444, default 1444), and the matching tunnel key. Existing profiles with MTU 1440 remain valid.
 5. Tap **Connect**, acknowledge the protocol notice, and approve Android's VPN request. Notification permission is optional; granting it makes the foreground VPN notification visible in the drawer.
 6. Open an HTTPS website. Check that received bytes increase and the website sees the Linux server's public IP.
 
@@ -56,7 +57,7 @@ Use **Import configuration** while disconnected to choose a file and confirm rep
 ./gradlew assembleDebug lintDebug
 ```
 
-The standalone JDK test checks an independent wire-format vector, authentication/tampering rejection, protocol framing, packet round trips up to the server MTU, truncated/malformed IPv4 rejection, destination filtering and invalid configuration rejection. No Android SDK is needed for this test.
+The standalone JDK test checks independent wire-format vectors (including a UTF-8 key), authentication/tampering rejection, protocol framing, packet round trips for every size from 1 to 1444 bytes, recovery after rejected packets, truncated/malformed IPv4 rejection, destination filtering and invalid configuration rejection. The vectors were generated with Python cryptography/OpenSSL using the server's key derivation and framing. No Android SDK is needed for this test.
 
 Device checks should cover: VPN consent, Wi-Fi/cellular forwarding, DNS, IPv6 blocking, notification disconnect, reconnect, permission revocation, and unreachable-server behavior. No live server connection or emulator test is included in the build checks.
 

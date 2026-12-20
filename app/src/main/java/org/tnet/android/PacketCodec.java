@@ -6,16 +6,19 @@ import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Arrays;
-import javax.crypto.Mac;
+import javax.crypto.AEADBadTagException;
+import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
-/** tundriver 8bc5467: HMAC tag || salt || per-packet RC4-drop768 ciphertext. */
+/** tundriver 068b1be: nonce || tag || ciphertext. One codec per thread. */
 public final class PacketCodec {
-    public static final int MAX_MTU = 1440;
-    public static final int HEADER_LENGTH = 32;
-    private static final int SALT_LENGTH = 16;
+    public static final int MAX_MTU = 1444;
+    private static final int NONCE_LENGTH = 12;
     private static final int TAG_LENGTH = 16;
-    private final Mac hmac;
+    public static final int HEADER_LENGTH = NONCE_LENGTH + TAG_LENGTH;
+    private final SecretKeySpec packetKey;
+    private final Cipher cipher;
     private final int mtu;
     private final SecureRandom random = new SecureRandom();
 
@@ -25,79 +28,71 @@ public final class PacketCodec {
         if (mtu <= 0 || mtu > MAX_MTU) throw new IllegalArgumentException("Invalid MTU");
         this.mtu = mtu;
         try {
-            hmac = Mac.getInstance("HmacSHA256");
-            hmac.init(new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            byte[] keyBytes = key.getBytes(StandardCharsets.UTF_8);
+            byte[] derived = null;
+            byte[] truncated = null;
+            try {
+                derived = MessageDigest.getInstance("SHA-256").digest(keyBytes);
+                truncated = Arrays.copyOf(derived, 16);
+                packetKey = new SecretKeySpec(truncated, "AES");
+            } finally {
+                Arrays.fill(keyBytes, (byte) 0);
+                if (derived != null) Arrays.fill(derived, (byte) 0);
+                if (truncated != null) Arrays.fill(truncated, (byte) 0);
+            }
+            cipher = Cipher.getInstance("AES/GCM/NoPadding");
         } catch (GeneralSecurityException e) {
-            throw new IllegalStateException("HMAC-SHA256 unavailable", e);
+            throw new IllegalStateException("Required cryptographic provider unavailable", e);
         }
     }
 
     public int encode(byte[] bytes, int length) {
-        byte[] salt = new byte[SALT_LENGTH];
-        random.nextBytes(salt);
-        return encode(bytes, length, salt);
+        byte[] nonce = new byte[NONCE_LENGTH];
+        random.nextBytes(nonce);
+        return encode(bytes, length, nonce);
     }
 
-    // Explicit salt for cross-language protocol vectors; production uses SecureRandom.
-    public int encode(byte[] bytes, int length, byte[] salt) {
+    // Explicit nonce for cross-language protocol vectors; production uses SecureRandom.
+    public int encode(byte[] bytes, int length, byte[] nonce) {
         if (length <= 0 || length > mtu || length > bytes.length - HEADER_LENGTH
-                || salt.length != SALT_LENGTH)
-            throw new IllegalArgumentException("Invalid packet or salt length");
-        byte[] packetKey = hmac.doFinal(salt);
-        System.arraycopy(bytes, 0, bytes, HEADER_LENGTH, length);
-        crypt(bytes, HEADER_LENGTH, length, packetKey);
-        System.arraycopy(salt, 0, bytes, TAG_LENGTH, SALT_LENGTH);
-        hmac.update(bytes, TAG_LENGTH, SALT_LENGTH + length);
-        byte[] tag = hmac.doFinal();
-        System.arraycopy(tag, 0, bytes, 0, TAG_LENGTH);
-        Arrays.fill(tag, (byte) 0);
+                || nonce.length != NONCE_LENGTH)
+            throw new IllegalArgumentException("Invalid packet or nonce length");
+        try {
+            cipher.init(Cipher.ENCRYPT_MODE, packetKey, new GCMParameterSpec(TAG_LENGTH * 8, nonce));
+            // JCA returns ciphertext || tag; the server puts the tag before ciphertext.
+            byte[] encrypted = cipher.doFinal(bytes, 0, length);
+            System.arraycopy(nonce, 0, bytes, 0, NONCE_LENGTH);
+            System.arraycopy(encrypted, length, bytes, NONCE_LENGTH, TAG_LENGTH);
+            System.arraycopy(encrypted, 0, bytes, HEADER_LENGTH, length);
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("Packet encryption failed", e);
+        }
         return length + HEADER_LENGTH;
     }
 
     public int decode(byte[] bytes, int length) {
         if (length <= HEADER_LENGTH || length > bytes.length || length - HEADER_LENGTH > mtu)
             throw new IllegalArgumentException("Invalid encrypted packet length");
-        hmac.update(bytes, TAG_LENGTH, length - TAG_LENGTH);
-        byte[] tag = hmac.doFinal();
-        boolean valid = MessageDigest.isEqual(Arrays.copyOf(tag, TAG_LENGTH),
-                Arrays.copyOf(bytes, TAG_LENGTH));
-        Arrays.fill(tag, (byte) 0);
-        if (!valid) throw new IllegalArgumentException("Packet authentication failed");
-        hmac.update(bytes, TAG_LENGTH, SALT_LENGTH);
-        byte[] packetKey = hmac.doFinal();
         int payloadLength = length - HEADER_LENGTH;
-        crypt(bytes, HEADER_LENGTH, payloadLength, packetKey);
-        System.arraycopy(bytes, HEADER_LENGTH, bytes, 0, payloadLength);
-        return payloadLength;
-    }
-
-    private static void crypt(byte[] bytes, int offset, int length, byte[] key) {
-        byte[] s = new byte[256];
+        byte[] encrypted = new byte[payloadLength + TAG_LENGTH];
+        System.arraycopy(bytes, HEADER_LENGTH, encrypted, 0, payloadLength);
+        System.arraycopy(bytes, NONCE_LENGTH, encrypted, payloadLength, TAG_LENGTH);
+        byte[] plaintext = null;
         try {
-            for (int i = 0; i < 256; i++) s[i] = (byte) i;
-            int j = 0;
-            for (int i = 0; i < 256; i++) {
-                j = (j + (s[i] & 255) + (key[i % key.length] & 255)) & 255;
-                swap(s, i, j);
-            }
-            int i = 0;
-            j = 0;
-            for (int k = 0; k < 768 + length; k++) {
-                i = (i + 1) & 255;
-                j = (j + (s[i] & 255)) & 255;
-                swap(s, i, j);
-                if (k >= 768) bytes[offset + k - 768] ^= s[((s[i] & 255) + (s[j] & 255)) & 255];
-            }
+            cipher.init(Cipher.DECRYPT_MODE, packetKey,
+                    new GCMParameterSpec(TAG_LENGTH * 8, bytes, 0, NONCE_LENGTH));
+            plaintext = cipher.doFinal(encrypted);
+            // Publish plaintext only after the provider has verified the tag.
+            System.arraycopy(plaintext, 0, bytes, 0, payloadLength);
+            return payloadLength;
+        } catch (AEADBadTagException e) {
+            throw new IllegalArgumentException("Packet authentication failed", e);
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("Packet decryption failed", e);
         } finally {
-            Arrays.fill(s, (byte) 0);
-            Arrays.fill(key, (byte) 0);
+            Arrays.fill(encrypted, (byte) 0);
+            if (plaintext != null) Arrays.fill(plaintext, (byte) 0);
         }
-    }
-
-    private static void swap(byte[] bytes, int a, int b) {
-        byte tmp = bytes[a];
-        bytes[a] = bytes[b];
-        bytes[b] = tmp;
     }
 
     public static boolean isIpv4(byte[] bytes, int length) {

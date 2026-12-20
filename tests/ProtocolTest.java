@@ -19,14 +19,15 @@ public final class ProtocolTest {
         throw new AssertionError("Unauthenticated packet accepted");
     }
     public static void main(String[] args) throws Exception {
-        PacketCodec codec = new PacketCodec("secret", 1440);
-        byte[] salt = new byte[16];
-        for (int i = 0; i < salt.length; i++) salt[i] = (byte) i;
-        byte[] encrypted = new byte[48];
-        int encryptedLength = codec.encode(encrypted, 16, salt);
-        // Verified with gen_prga from tundriver 8bc5467 and OpenSSL HMAC-SHA256.
+        PacketCodec codec = new PacketCodec("secret", PacketCodec.MAX_MTU);
+        byte[] nonce = new byte[12];
+        for (int i = 0; i < nonce.length; i++) nonce[i] = (byte) i;
+        byte[] encrypted = new byte[16 + PacketCodec.HEADER_LENGTH];
+        int encryptedLength = codec.encode(encrypted, 16, nonce);
+        // Independently generated with Python cryptography (OpenSSL),
+        // using tundriver 068b1be key derivation and framing, with no AAD.
         byte[] expected = java.util.HexFormat.of().parseHex(
-                "b3cb79bb9d3032bf06a1e9394c8202f6000102030405060708090a0b0c0d0e0f7c04fc11e22f2c45c9cbb91cb47d1e24");
+                "000102030405060708090a0b962841f8e64af0a8f56f594b94da2bca4d9c718eab89d151c498ec8d5dcecce6");
         check(Arrays.equals(encrypted, expected), "Independent tundriver wire vector");
         for (int at = 0; at < encrypted.length; at++) {
             byte[] damaged = encrypted.clone();
@@ -40,12 +41,29 @@ public final class ProtocolTest {
             reject(codec, encrypted.clone(), length);
         check(codec.decode(encrypted, encryptedLength) == 16, "Decryption length");
         check(Arrays.equals(Arrays.copyOf(encrypted, 16), new byte[16]), "Vector decryption");
+        PacketCodec unicode = new PacketCodec(" test\"\\\nключ 🔑 ", PacketCodec.MAX_MTU);
+        byte[] unicodePacket = new byte[33 + PacketCodec.HEADER_LENGTH];
+        for (int i = 0; i < 33; i++) unicodePacket[i] = (byte) i;
+        byte[] unicodePlaintext = Arrays.copyOf(unicodePacket, 33);
+        for (int i = 0; i < nonce.length; i++) nonce[i] = (byte) (i + 12);
+        int unicodeLength = unicode.encode(unicodePacket, 33, nonce);
+        byte[] unicodeExpected = java.util.HexFormat.of().parseHex(
+                "0c0d0e0f1011121314151617bc9bea18a95f68bc7cfd680f52d16ed58cefcc1f597d1e728b70da5e5eb6c8b0e69a080da1ec53f4603186e342379f953d");
+        check(Arrays.equals(unicodePacket, unicodeExpected), "Independent UTF-8 key vector");
+        check(unicode.decode(unicodePacket, unicodeLength) == 33, "UTF-8 vector length");
+        check(Arrays.equals(Arrays.copyOf(unicodePacket, 33), unicodePlaintext), "UTF-8 vector decryption");
         byte[] first = new byte[64], second = new byte[64];
         codec.encode(first, 32); codec.encode(second, 32);
-        check(!Arrays.equals(first, second), "Random salt changes wire data");
+        check(!Arrays.equals(first, second), "Random nonce changes wire data");
+        for (int nonceLength : new int[]{0, 11, 13, 16}) {
+            boolean rejected = false;
+            try { codec.encode(new byte[64], 20, new byte[nonceLength]); }
+            catch (IllegalArgumentException expectedFailure) { rejected = true; }
+            check(rejected, "Reject invalid nonce length");
+        }
         byte[] oversized = new byte[PacketCodec.MAX_MTU + PacketCodec.HEADER_LENGTH + 1];
         reject(codec, oversized, oversized.length);
-        for (int length : new int[]{0, -1, 1441}) {
+        for (int length : new int[]{0, -1, 1445}) {
             boolean rejected = false;
             try { codec.encode(oversized, length); }
             catch (IllegalArgumentException expectedFailure) { rejected = true; }
@@ -56,8 +74,8 @@ public final class ProtocolTest {
         catch (IllegalArgumentException expectedFailure) { shortBufferRejected = true; }
         check(shortBufferRejected, "Reserve space for authentication header");
         Random random = new Random(7);
-        for (int length : new int[]{20, 28, 576, 1400, 1440}) {
-            codec = new PacketCodec("secret", 1440);
+        for (int length : new int[]{20, 28, 576, 1400, 1440, 1444}) {
+            codec = new PacketCodec("secret", PacketCodec.MAX_MTU);
             byte[] ip = new byte[length + PacketCodec.HEADER_LENGTH];
             random.nextBytes(ip);
             ip[0] = 0x45;
@@ -69,7 +87,8 @@ public final class ProtocolTest {
             check(PacketCodec.addressedTo(ip, "10.0.3.2"), "Correct destination");
             check(!PacketCodec.addressedTo(ip, "10.0.3.3"), "Wrong destination");
             int encodedLength = codec.encode(ip, length);
-            check(encodedLength == length + PacketCodec.HEADER_LENGTH, "Encrypted packet includes tag and salt");
+            check(encodedLength == length + PacketCodec.HEADER_LENGTH, "Encrypted packet includes nonce and tag");
+            check(encodedLength <= 1472, "Fits IPv4 UDP payload at 1500-byte outer MTU");
             check(codec.decode(ip, encodedLength) == length, "Decoded packet length");
             check(Arrays.equals(Arrays.copyOf(ip, length), Arrays.copyOf(original, length)), "Packet round trip");
             check(!PacketCodec.isIpv4(ip, length - 1), "Reject truncation");
@@ -78,13 +97,27 @@ public final class ProtocolTest {
             ip[0] = 0x44;
             check(!PacketCodec.isIpv4(ip, length), "Reject short IPv4 header");
         }
+        // Reuse a codec over varying block boundaries and after authentication failures.
+        codec = new PacketCodec("secret", PacketCodec.MAX_MTU);
+        for (int length = 1; length <= PacketCodec.MAX_MTU; length++) {
+            byte[] packet = new byte[length + PacketCodec.HEADER_LENGTH];
+            random.nextBytes(packet);
+            byte[] original = Arrays.copyOf(packet, length);
+            int wireLength = codec.encode(packet, length);
+            byte[] damaged = packet.clone();
+            damaged[wireLength - 1] ^= 1;
+            reject(codec, damaged, wireLength);
+            check(codec.decode(packet, wireLength) == length, "Repeated decryption length");
+            check(Arrays.equals(Arrays.copyOf(packet, length), original), "Repeated packet round trip");
+        }
         check(!PacketCodec.isIpv4(new byte[19], 19), "Reject short packet");
         boolean missingHeaderRejected = false;
         try { codec.decode(new byte[3], 3); }
         catch (IllegalArgumentException ignored) { missingHeaderRejected = true; }
         check(missingHeaderRejected, "Reject missing encryption header");
         new TunnelConfig("203.0.113.10", "69", "10.0.3.2", "1.1.1.1", "1440", "secret");
-        invalid("203.0.113.10", "69", "10.0.3.2", "1.1.1.1", "1441", "secret");
+        new TunnelConfig("203.0.113.10", "69", "10.0.3.2", "1.1.1.1", "1444", "secret");
+        invalid("203.0.113.10", "69", "10.0.3.2", "1.1.1.1", "1445", "secret");
         invalid("203.0.113.10", "69", "10.0.3.2", "1.1.1.1", "1440", "abc\0def");
         invalid("server.example", "69", "10.0.3.2", "1.1.1.1", "1440", "secret");
         invalid("203.0.113.256", "69", "10.0.3.2", "1.1.1.1", "1440", "secret");

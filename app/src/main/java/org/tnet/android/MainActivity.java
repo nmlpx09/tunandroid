@@ -76,8 +76,8 @@ public final class MainActivity extends Activity {
         port = field(layout, "UDP port", "port", "69", true);
         address = field(layout, "Phone tunnel IPv4 address", "address", "", false);
         dns = field(layout, "DNS IPv4 address", "dns", "", false);
-        mtu = field(layout, "MTU", "mtu", "1440", true);
-        // Migrate profiles saved before the authenticated 32-byte packet header.
+        mtu = field(layout, "MTU", "mtu", String.valueOf(PacketCodec.MAX_MTU), true);
+        // Clamp older profiles to the current server's maximum packet size.
         try {
             if (Integer.parseInt(value(mtu)) > PacketCodec.MAX_MTU)
                 mtu.setText(String.valueOf(PacketCodec.MAX_MTU));
@@ -111,11 +111,11 @@ public final class MainActivity extends Activity {
                 new AlertDialog.Builder(this).setTitle("Check settings").setMessage(e.getMessage()).setPositiveButton("OK", null).show();
                 return;
             }
-            if (!prefs.getBoolean("obfuscationAccepted", false)) {
+            if (!prefs.getBoolean("protocolNoticeAccepted", false)) {
                 new AlertDialog.Builder(this).setTitle("About this tunnel")
-                        .setMessage("This tunnel uses tundriver packet encryption and HMAC authentication. Use HTTPS for sensitive data.")
+                        .setMessage("This version requires a compatible tundriver server. Older servers are incompatible. Use HTTPS for sensitive data.")
                         .setPositiveButton("Continue", (dialog, which) -> {
-                            prefs.edit().putBoolean("obfuscationAccepted", true).apply();
+                            prefs.edit().putBoolean("protocolNoticeAccepted", true).apply();
                             prepareVpn();
                         }).setNegativeButton("Cancel", null).show();
             } else prepareVpn();

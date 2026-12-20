@@ -31,6 +31,7 @@ public final class ConfigFileTest extends InstrumentationTestCase {
         assertEquals(before.key, after.key);
         assertFalse(json.contains("appPassword"));
         assertFalse(json.contains("obfuscationAccepted"));
+        assertFalse(json.contains("protocolNoticeAccepted"));
     }
     public void testRejectInvalidFiles() throws Exception {
         String json = ConfigFile.encode(profile());
@@ -46,7 +47,7 @@ public final class ConfigFileTest extends InstrumentationTestCase {
         rejected(object.put("port", "69").toString());
         rejected(object.put("port", 0).toString());
         object.put("port", 69);
-        rejected(object.put("mtu", 1441).toString());
+        rejected(object.put("mtu", 1445).toString());
         object.put("mtu", 1440);
         rejected(object.put("server", "example.com").toString());
         object.put("server", "192.0.2.1");
