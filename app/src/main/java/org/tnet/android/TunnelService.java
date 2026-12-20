@@ -60,7 +60,7 @@ public final class TunnelService extends VpnService {
         Notification notification = new Notification.Builder(this, "tunnel")
                 .setSmallIcon(org.tnet.android.R.drawable.ic_tunnel)
                 .setContentTitle(getString(R.string.app_name))
-                .setContentText("IPv4 tunnel to " + config.server)
+                .setContentText(getString(R.string.vpn_notification_text))
                 .setContentIntent(PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE))
                 .setOngoing(true)
                 .addAction(new Notification.Action.Builder(null, "Disconnect",
@@ -132,7 +132,7 @@ public final class TunnelService extends VpnService {
                 }
                 synchronized (this) {
                     if (!running) return;
-                    tun = new Builder().setSession(getString(R.string.app_name) + " · " + config.server)
+                    tun = new Builder().setSession(getString(R.string.app_name))
                             .setMtu(config.mtu).addAddress(config.address, 32)
                             .addRoute("0.0.0.0", 0).addDnsServer(config.dns)
                             // IPv6 is blocked by VpnService when no IPv6 family is configured.
