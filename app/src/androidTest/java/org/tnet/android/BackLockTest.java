@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.os.Looper;
+import android.net.Uri;
 import android.test.ActivityUnitTestCase;
 import android.test.UiThreadTest;
 import android.view.ContextThemeWrapper;
@@ -26,11 +27,15 @@ public final class BackLockTest extends ActivityUnitTestCase<MainActivity> {
     public BackLockTest() { super(MainActivity.class); }
 
     private MainActivity createActivity() {
+        return createActivity(false);
+    }
+    private MainActivity createActivity(boolean failedCommit) {
         Context target = getInstrumentation().getTargetContext();
         String prefix = "back-lock-test-" + System.nanoTime() + "-";
         Context isolated = new ContextWrapper(target) {
             @Override public SharedPreferences getSharedPreferences(String name, int mode) {
-                return super.getSharedPreferences(prefix + name, mode);
+                SharedPreferences prefs = super.getSharedPreferences(prefix + name, mode);
+                return failedCommit ? FailedCommitPreferences.wrap(prefs) : prefs;
             }
         };
         setActivityContext(new ContextThemeWrapper(isolated, R.style.AppTheme));
@@ -111,6 +116,27 @@ public final class BackLockTest extends ActivityUnitTestCase<MainActivity> {
         activity.onResume();
         assertTrue(fields(activity).isEmpty());
         assertNotNull(activity.findViewById(R.id.pin_keyboard));
+    }
+    @UiThreadTest
+    public void testImportResultWaitsForUnlockInsteadOfBeingLost() {
+        MainActivity activity = createActivity();
+        setUpPin(activity);
+        activity.onBackPressed();
+        String uri = "content://test.documents/fixture.json";
+        activity.onActivityResult(4, Activity.RESULT_OK, new Intent().setData(Uri.parse(uri)));
+        Bundle state = new Bundle();
+        activity.onSaveInstanceState(state);
+        assertEquals(uri, state.getString("importDestination"));
+        assertNotNull(activity.findViewById(R.id.pin_keyboard));
+        assertTrue(fields(activity).isEmpty());
+    }
+    @UiThreadTest
+    public void testFailedPinSaveDoesNotUnlockApp() {
+        MainActivity activity = createActivity(true);
+        enterPin(activity, "0123");
+        enterPin(activity, "0123");
+        assertNotNull("Keep PIN setup visible when saving fails", activity.findViewById(R.id.pin_keyboard));
+        assertTrue("Do not expose the main form before a durable PIN is stored", fields(activity).isEmpty());
     }
     @Override protected void tearDown() throws Exception {
         Runnable lock = () -> {

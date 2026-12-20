@@ -40,10 +40,11 @@ public final class PinEntryView extends LinearLayout {
         addView(keyboard);
         for (int row = 0; row < 4; row++) {
             LinearLayout keys = new LinearLayout(context);
-            keyboard.addView(keys, new LayoutParams(-1, dp(60)));
+            keyboard.addView(keys, new LayoutParams(-1, -2));
             for (int col = 0; col < 3; col++) {
                 Button button = new Button(context);
                 button.setTextSize(22);
+                button.setMinHeight(dp(56));
                 button.setTextColor(context.getColor(R.color.text_primary));
                 LayoutParams params = new LayoutParams(0, -1, 1);
                 params.setMargins(dp(2), dp(2), dp(2), dp(2));
@@ -51,7 +52,7 @@ public final class PinEntryView extends LinearLayout {
                 if (row == 3 && col == 0) {
                     button.setId(R.id.pin_clear);
                     button.setText(R.string.clear_pin);
-                    button.setTextSize(12);
+                    button.setContentDescription(context.getString(R.string.clear_pin_input));
                     button.setOnClickListener(v -> { pad.clear(); updateInput(); });
                 } else if (row == 3 && col == 2) {
                     button.setId(R.id.pin_delete);
@@ -71,7 +72,8 @@ public final class PinEntryView extends LinearLayout {
         }
         submit = new Button(context);
         submit.setId(R.id.pin_submit);
-        addView(submit, new LayoutParams(-1, dp(52)));
+        submit.setMinHeight(dp(52));
+        addView(submit, new LayoutParams(-1, -2));
         submit.setOnClickListener(v -> {
             if (pad.length() > 0 && onSubmit != null) onSubmit.accept(pad.value());
         });
@@ -79,6 +81,7 @@ public final class PinEntryView extends LinearLayout {
     }
 
     public void setOnSubmitListener(Consumer<String> listener) { onSubmit = listener; }
+    public void setHint(int hintResource) { hint.setText(hintResource); }
 
     public void setPrompt(int titleResource, int hintResource, int actionResource) {
         title.setText(titleResource);

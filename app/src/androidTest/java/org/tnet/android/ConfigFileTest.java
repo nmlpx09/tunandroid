@@ -31,6 +31,7 @@ public final class ConfigFileTest extends InstrumentationTestCase {
         assertEquals(before.key, after.key);
         assertFalse(json.contains("appPassword"));
         assertFalse(json.contains("appPasswordIsPin"));
+        assertFalse(json.contains("emergencyPin"));
         assertFalse(json.contains("obfuscationAccepted"));
         assertFalse(json.contains("protocolNoticeAccepted"));
     }

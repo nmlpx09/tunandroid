@@ -18,7 +18,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
 import android.text.method.PasswordTransformationMethod;
-import android.util.Base64;
 import android.view.Gravity;
 import android.view.MenuItem;
 import android.view.View;
@@ -34,18 +33,21 @@ import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.security.SecureRandom;
 import java.util.Locale;
 
 public final class MainActivity extends Activity {
-    private static final String PASSWORD_SALT = "appPasswordSalt";
-    private static final String PASSWORD_HASH = "appPasswordHash";
-    private static final String PASSWORD_PIN = "appPasswordIsPin";
+    private static final String PASSWORD_SALT = AppPassword.SALT;
+    private static final String PASSWORD_HASH = AppPassword.HASH;
+    private static final String PASSWORD_PIN = AppPassword.IS_PIN;
     private static final int EXPORT_CONFIG = 3, IMPORT_CONFIG = 4;
     private static volatile boolean unlocked;
+    private static volatile boolean resetting;
     private PendingExport export = new PendingExport(null, null);
+    private Uri importDestination;
+    private long importGeneration;
+    private boolean importInProgress;
+    private AlertDialog importDialog;
+    private PinEntryView lockEntry;
     private Bundle lockedForm;
     private OnBackInvokedCallback lockBackCallback;
     private MenuItem importConfig;
@@ -55,6 +57,7 @@ public final class MainActivity extends Activity {
     private Button toggle;
     private CheckBox showKey;
     private SharedPreferences prefs;
+    private EmergencyPin emergencyPin;
     private TunnelConfig pending;
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
@@ -72,8 +75,15 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         prefs = getSharedPreferences("profile", MODE_PRIVATE);
+        emergencyPin = new EmergencyPin(prefs);
+        if (resetting) {
+            showResetProgress();
+            return;
+        }
         if (saved != null) {
             export = new PendingExport(saved.getString("exportDocument"), saved.getString("exportDestination"));
+            String importUri = saved.getString("importDestination");
+            if (importUri != null) importDestination = Uri.parse(importUri);
             lockedForm = saved.getBundle("lockedForm");
             if (lockedForm == null && saved.containsKey("field0")) lockedForm = saved;
         }
@@ -82,7 +92,12 @@ public final class MainActivity extends Activity {
         else showPasswordSetup();
     }
     private void showMain(Bundle saved) {
+        if (resetting) {
+            showResetProgress();
+            return;
+        }
         hideKeyboard();
+        lockEntry = null;
         if (saved == null || !saved.containsKey("field0")) saved = lockedForm;
         lockedForm = null;
         ScrollView scroll = new ScrollView(this);
@@ -105,6 +120,11 @@ public final class MainActivity extends Activity {
         menu.inflate(R.menu.configuration);
         importConfig = menu.getMenu().findItem(R.id.import_configuration);
         menu.setOnMenuItemClickListener(item -> {
+            if (!unlocked || resetting) return false;
+            if (item.getItemId() == R.id.emergency_pin) {
+                showEmergencyPinSettings();
+                return true;
+            }
             if (item.getItemId() == R.id.export_configuration) {
                 exportConfig();
                 return true;
@@ -118,6 +138,7 @@ public final class MainActivity extends Activity {
             return false;
         });
         menuButton.setOnClickListener(v -> {
+            if (!unlocked || resetting) return;
             importConfig.setEnabled(!TunnelService.active && !TunnelService.stopping);
             menu.show();
         });
@@ -182,6 +203,7 @@ public final class MainActivity extends Activity {
         handler.post(refresh);
         setBackLockEnabled(true);
         finishPendingExport();
+        finishPendingImport();
     }
     private void lockApp() {
         if (server != null) {
@@ -194,6 +216,7 @@ public final class MainActivity extends Activity {
         handler.removeCallbacks(refresh);
         pending = null;
         export.clear();
+        cancelPendingImport();
         hideKeyboard();
         server = port = address = dns = mtu = key = null;
         status = traffic = null;
@@ -215,6 +238,7 @@ public final class MainActivity extends Activity {
         }
     }
     @Override public void onBackPressed() {
+        if (resetting) return;
         if (unlocked) lockApp();
         else super.onBackPressed();
     }
@@ -223,6 +247,7 @@ public final class MainActivity extends Activity {
         entry.setPrompt(R.string.set_pin, R.string.set_pin_hint, R.string.continue_pin);
         String[] first = {null};
         entry.setOnSubmitListener(pin -> {
+            if (resetting) return;
             if (first[0] == null) {
                 if (pin.length() < 4) {
                     entry.showError(R.string.pin_too_short);
@@ -234,10 +259,9 @@ public final class MainActivity extends Activity {
                 first[0] = null;
                 entry.setPrompt(R.string.set_pin, R.string.set_pin_hint, R.string.continue_pin);
                 entry.showError(R.string.pins_do_not_match);
+            } else if (!AppPassword.savePin(prefs, pin)) {
+                entry.showError(R.string.pin_save_failed);
             } else {
-                String salt = randomSalt();
-                prefs.edit().putString(PASSWORD_SALT, salt).putString(PASSWORD_HASH, passwordHash(salt, pin))
-                        .putBoolean(PASSWORD_PIN, true).apply();
                 first[0] = null;
                 entry.reset();
                 unlocked = true;
@@ -248,8 +272,14 @@ public final class MainActivity extends Activity {
     }
     private void showUnlock() {
         PinEntryView entry = new PinEntryView(this, prefs.getBoolean(PASSWORD_PIN, false) ? 12 : 0);
-        entry.setPrompt(R.string.enter_pin, R.string.enter_pin_hint, R.string.unlock);
+        entry.setPrompt(R.string.enter_pin, importDestination == null ? R.string.enter_pin_hint
+                : R.string.unlock_to_finish_import, R.string.unlock);
         entry.setOnSubmitListener(pin -> {
+            if (resetting) return;
+            if (emergencyPin.tryReset(pin, this::resetApplication)) {
+                entry.reset();
+                return;
+            }
             String salt = prefs.getString(PASSWORD_SALT, "");
             String expected = prefs.getString(PASSWORD_HASH, "");
             if (expected.equals(passwordHash(salt, pin))) {
@@ -262,6 +292,7 @@ public final class MainActivity extends Activity {
         if (!prefs.getBoolean(PASSWORD_PIN, false))
             entry.setAlternativeAction(R.string.use_text_password, this::showTextUnlock);
         showAuthWindow(entry);
+        lockEntry = entry;
     }
     private void showTextUnlock() {
         LinearLayout layout = new LinearLayout(this);
@@ -272,6 +303,11 @@ public final class MainActivity extends Activity {
         unlock.setText(R.string.unlock);
         layout.addView(unlock);
         unlock.setOnClickListener(v -> {
+            if (resetting) return;
+            if (emergencyPin.tryReset(value(password), this::resetApplication)) {
+                password.setText("");
+                return;
+            }
             String salt = prefs.getString(PASSWORD_SALT, "");
             String expected = prefs.getString(PASSWORD_HASH, "");
             if (expected.equals(passwordHash(salt, value(password)))) {
@@ -293,7 +329,92 @@ public final class MainActivity extends Activity {
         });
         showAuthWindow(layout);
     }
+    private void showEmergencyPinSettings() {
+        if (!unlocked || resetting) return;
+        boolean configured = emergencyPin.isConfigured();
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle(R.string.emergency_pin)
+                .setMessage(R.string.emergency_pin_notice).setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(configured ? R.string.change_emergency_pin : R.string.set_emergency_pin,
+                        (window, which) -> {
+                            if (unlocked && !resetting) showEmergencyPinSetup(captureForm());
+                        });
+        if (configured) dialog.setNeutralButton(R.string.disable_emergency_pin, (window, which) -> {
+            if (!unlocked || resetting) return;
+            if (emergencyPin.remove())
+                fileMessage(getString(R.string.emergency_pin_disabled), getString(R.string.emergency_pin_disabled_hint));
+            else fileMessage(getString(R.string.emergency_pin), getString(R.string.emergency_pin_disable_failed));
+        });
+        dialog.show();
+    }
+    private void showEmergencyPinSetup(Bundle draft) {
+        PinEntryView entry = new PinEntryView(this, 12);
+        entry.setPrompt(R.string.set_emergency_pin, R.string.emergency_pin_hint, R.string.continue_pin);
+        String[] first = {null};
+        entry.setOnSubmitListener(pin -> {
+            if (!unlocked || resetting) return;
+            if (first[0] == null) {
+                if (pin.length() < 4) {
+                    entry.showError(R.string.pin_too_short);
+                    return;
+                }
+                if (emergencyPin.isPrimaryPassword(pin)) {
+                    entry.showError(R.string.emergency_pin_same_as_login);
+                    return;
+                }
+                first[0] = pin;
+                entry.setPrompt(R.string.confirm_emergency_pin, R.string.confirm_pin_hint, R.string.save_pin);
+            } else if (!first[0].equals(pin)) {
+                first[0] = null;
+                entry.setPrompt(R.string.set_emergency_pin, R.string.emergency_pin_hint, R.string.continue_pin);
+                entry.showError(R.string.emergency_pin_mismatch);
+            } else if (!emergencyPin.set(pin)) {
+                entry.showError(R.string.emergency_pin_save_failed);
+            } else {
+                first[0] = null;
+                entry.reset();
+                showMain(draft);
+                fileMessage(getString(R.string.emergency_pin_saved), getString(R.string.emergency_pin_saved_hint));
+            }
+        });
+        entry.setAlternativeAction(R.string.cancel, () -> {
+            first[0] = null;
+            if (unlocked && !resetting) showMain(draft);
+        });
+        showAuthWindow(entry);
+        setBackLockEnabled(true);
+    }
+    private void resetApplication() {
+        if (resetting) return;
+        resetting = true;
+        unlocked = false;
+        handler.removeCallbacks(refresh);
+        pending = null;
+        export.clear();
+        cancelPendingImport();
+        lockedForm = null;
+        hideKeyboard();
+        if (key != null) key.setText("");
+        server = port = address = dns = mtu = key = null;
+        status = traffic = null;
+        toggle = null;
+        showKey = null;
+        importConfig = null;
+        showResetProgress();
+        if (AppDataReset.request(this)) finishAndRemoveTask();
+        else {
+            resetting = false;
+            showUnlock();
+            fileMessage(getString(R.string.reset_failed), getString(R.string.reset_failed_hint));
+        }
+    }
+    private void showResetProgress() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        label(layout, getString(R.string.resetting_app), 18, getColor(R.color.accent));
+        showAuthWindow(layout);
+    }
     private void showAuthWindow(LinearLayout content) {
+        lockEntry = null;
         setBackLockEnabled(false);
         hideKeyboard();
         ScrollView scroll = new ScrollView(this);
@@ -358,42 +479,15 @@ public final class MainActivity extends Activity {
             return;
         }
         if (request == IMPORT_CONFIG) {
-            if (result == RESULT_OK && data != null && data.getData() != null && unlocked && server != null) {
-                Uri uri = data.getData();
-                new Thread(() -> {
-                    final TunnelConfig config;
-                    try (InputStream input = getContentResolver().openInputStream(uri)) {
-                        if (input == null) throw new java.io.IOException();
-                        config = ConfigFile.decode(input);
-                    } catch (Exception e) {
-                        fileMessage("Import failed", "Cannot read a valid configuration file (UTF-8 JSON, version 1, up to 64 KiB). Settings were not changed.");
-                        return;
-                    }
-                    runOnUiThread(() -> {
-                        if (isFinishing() || isDestroyed() || !unlocked || server == null) return;
-                        if (TunnelService.active || TunnelService.stopping) {
-                            fileMessage("Import configuration", "Disconnect the VPN before importing a configuration.");
-                            return;
-                        }
-                        new AlertDialog.Builder(this).setTitle("Replace configuration?")
-                                .setMessage("This will replace all tunnel settings, including the key. The app password stays unchanged.")
-                                .setNegativeButton("Cancel", null)
-                                .setPositiveButton("Import", (dialog, which) -> {
-                                    if (!unlocked || server == null || TunnelService.active || TunnelService.stopping) return;
-                                    saveProfile(config);
-                                    server.setText(config.server);
-                                    port.setText(String.valueOf(config.port));
-                                    address.setText(config.address);
-                                    dns.setText(config.dns);
-                                    mtu.setText(String.valueOf(config.mtu));
-                                    showKey.setChecked(false);
-                                    key.setText(config.key);
-                                    pending = null;
-                                    fileMessage("Configuration imported", "Settings saved. Tap Connect to start the VPN.");
-                                }).show();
-                    });
-                }, "config-import").start();
+            cancelPendingImport();
+            if (result != RESULT_OK) return;
+            if (data == null || data.getData() == null) {
+                fileMessage("Import failed", "The file picker did not return a file. Please try again.");
+                return;
             }
+            importDestination = data.getData();
+            if (unlocked && server != null) finishPendingImport();
+            else if (lockEntry != null) lockEntry.setHint(R.string.unlock_to_finish_import);
             return;
         }
         if (request == 1 && result == RESULT_OK && unlocked && server != null) {
@@ -456,6 +550,67 @@ public final class MainActivity extends Activity {
             fileMessage("Configuration exported", "The file contains your tunnel key. Keep it private.");
         }, "config-export").start();
     }
+    private boolean isCurrentImport(Uri uri, long generation) {
+        return generation == importGeneration && uri.equals(importDestination)
+                && unlocked && !resetting && server != null && !isFinishing() && !isDestroyed();
+    }
+    private void cancelPendingImport() {
+        importGeneration++;
+        importDestination = null;
+        importInProgress = false;
+        AlertDialog dialog = importDialog;
+        importDialog = null;
+        if (dialog != null) dialog.dismiss();
+    }
+    private void finishPendingImport() {
+        if (importDestination == null || importInProgress || !unlocked || resetting || server == null) return;
+        Uri uri = importDestination;
+        long generation = importGeneration;
+        importInProgress = true;
+        new Thread(() -> {
+            final TunnelConfig config;
+            try (InputStream input = getContentResolver().openInputStream(uri)) {
+                if (input == null) throw new java.io.IOException();
+                config = ConfigFile.decode(input);
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    if (!isCurrentImport(uri, generation)) return;
+                    cancelPendingImport();
+                    fileMessage("Import failed", "Cannot read a valid configuration file (UTF-8 JSON, version 1, up to 64 KiB). Settings were not changed.");
+                });
+                return;
+            }
+            runOnUiThread(() -> {
+                if (!isCurrentImport(uri, generation)) return;
+                if (TunnelService.active || TunnelService.stopping) {
+                    cancelPendingImport();
+                    fileMessage("Import configuration", "Disconnect the VPN before importing a configuration.");
+                    return;
+                }
+                importDialog = new AlertDialog.Builder(this).setTitle("Replace configuration?")
+                        .setMessage("This will replace all tunnel settings, including the key. The app password stays unchanged.")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Import", (dialog, which) -> {
+                            if (!isCurrentImport(uri, generation) || TunnelService.active || TunnelService.stopping) return;
+                            saveProfile(config);
+                            server.setText(config.server);
+                            port.setText(String.valueOf(config.port));
+                            address.setText(config.address);
+                            dns.setText(config.dns);
+                            mtu.setText(String.valueOf(config.mtu));
+                            showKey.setChecked(false);
+                            key.setText(config.key);
+                            pending = null;
+                            cancelPendingImport();
+                            fileMessage("Configuration imported", "Settings saved. Tap Connect to start the VPN.");
+                        }).create();
+                importDialog.setOnDismissListener(dialog -> {
+                    if (generation == importGeneration && uri.equals(importDestination)) cancelPendingImport();
+                });
+                importDialog.show();
+            });
+        }, "config-import").start();
+    }
     private void openDocument(Intent intent, int request) {
         try { startActivityForResult(intent, request); }
         catch (ActivityNotFoundException e) {
@@ -468,14 +623,19 @@ public final class MainActivity extends Activity {
     }
     private void fileMessage(String title, String message) {
         runOnUiThread(() -> {
-            if (!isFinishing() && !isDestroyed())
+            if (!resetting && !isFinishing() && !isDestroyed())
                 new AlertDialog.Builder(this).setTitle(title).setMessage(message).setPositiveButton("OK", null).show();
         });
     }
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
+        if (resetting) {
+            state.clear();
+            return;
+        }
         state.putString("exportDocument", export.document());
         state.putString("exportDestination", export.destination());
+        state.putString("importDestination", importDestination == null ? null : importDestination.toString());
         if (server != null) state.putAll(captureForm());
         else if (lockedForm != null) state.putBundle("lockedForm", lockedForm);
     }
@@ -488,7 +648,8 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onResume() {
         super.onResume();
-        if (!unlocked && toggle != null) lockApp();
+        if (resetting) showResetProgress();
+        else if (!unlocked && toggle != null) lockApp();
         else if (toggle != null) {
             handler.removeCallbacks(refresh);
             handler.post(refresh);
@@ -497,23 +658,12 @@ public final class MainActivity extends Activity {
     @Override protected void onPause() { handler.removeCallbacks(refresh); super.onPause(); }
     @Override protected void onDestroy() {
         handler.removeCallbacks(refresh);
+        cancelPendingImport();
         setBackLockEnabled(false);
         super.onDestroy();
     }
-    private String randomSalt() {
-        byte[] salt = new byte[16];
-        new SecureRandom().nextBytes(salt);
-        return Base64.encodeToString(salt, Base64.NO_WRAP);
-    }
     private String passwordHash(String salt, String password) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            digest.update(salt.getBytes(StandardCharsets.UTF_8));
-            digest.update((byte) 0);
-            return Base64.encodeToString(digest.digest(password.getBytes(StandardCharsets.UTF_8)), Base64.NO_WRAP);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
-        }
+        return AppPassword.hash(salt, password);
     }
     private String value(EditText field) { return field.getText().toString(); }
     private int dp(int size) { return Math.round(size * getResources().getDisplayMetrics().density); }

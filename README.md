@@ -39,6 +39,8 @@ On first launch, set and confirm an app PIN of 4–12 digits. Unlock uses a mask
 
 Press the system Back button or complete the Back gesture from the main screen to lock the app and return to PIN entry. The VPN keeps running, and form edits are restored after unlocking with the key hidden. Back from the locked screen follows normal system navigation.
 
+An optional **Emergency PIN** can be set, changed or disabled from the **⋮** menu after unlocking. Set and confirm 4–12 digits different from the normal app PIN or password. Entering this PIN on the lock screen immediately requests VPN shutdown and clears the app's private data, including the tunnel profile, key, both PINs and cached files, without another confirmation. Android closes the app during the reset; the next launch starts PIN setup again. Exported files saved outside the app remain. The emergency PIN is never included in configuration exports.
+
 1. Enter the server's reachable numeric IPv4 address. Hostnames and IPv6 endpoints are not supported.
 2. Set the matching UDP port.
 3. Give the phone an unused address in the configured tunnel subnet.
@@ -53,6 +55,8 @@ The tunnel can start even when the server is unreachable: UDP connect and TUN cr
 After unlocking the app, open the **⋮** menu at the top right and choose **Export configuration** to save the current form as a versioned JSON file with Android's file picker. All fields must be valid. The file includes the tunnel key in plain text: keep it private. The app password and protocol consent are excluded.
 
 If Android restarts the app while the file picker is open, unlock the app again to finish the pending export. Invalid settings are reported with the field that needs correction.
+
+Pending imports also resume after unlocking if Android restarts the app during file selection. The selected profile is read only after unlocking and still requires confirmation before replacing settings. Locking the app manually cancels an unfinished import.
 
 Choose **Import configuration** from the same menu while disconnected to select a file and confirm replacement of the saved tunnel profile. The import menu item is disabled while the VPN is active or stopping. Invalid, unsupported or oversized files (over 64 KiB) leave settings unchanged. Import does not connect the VPN or change the app password.
 

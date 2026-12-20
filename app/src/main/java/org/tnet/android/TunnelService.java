@@ -98,6 +98,7 @@ public final class TunnelService extends VpnService {
     @Override public void onDestroy() {
         destroyed = true;
         if (session != null) {
+            stopping = true;
             session.cancel();
             status = "Stopping tunnel…";
         }
@@ -177,12 +178,12 @@ public final class TunnelService extends VpnService {
             if (interrupted) Thread.currentThread().interrupt();
         }
         void sendPackets() {
-            byte[] data = new byte[65535];
-            PacketCodec codec = new PacketCodec(config.key, config.mtu);
-            StructPollfd poll = new StructPollfd();
-            poll.fd = tun.getFileDescriptor();
-            poll.events = (short) OsConstants.POLLIN;
             try {
+                byte[] data = new byte[65535];
+                PacketCodec codec = new PacketCodec(config.key, config.mtu);
+                StructPollfd poll = new StructPollfd();
+                poll.fd = tun.getFileDescriptor();
+                poll.events = (short) OsConstants.POLLIN;
                 while (running) {
                     if (Os.poll(new StructPollfd[]{poll}, 250) == 0) continue;
                     if (!running) break;
@@ -200,10 +201,10 @@ public final class TunnelService extends VpnService {
             } catch (Exception e) { fail(e); }
         }
         void receivePackets() {
-            byte[] data = new byte[65535];
-            PacketCodec codec = new PacketCodec(config.key, config.mtu);
-            DatagramPacket packet = new DatagramPacket(data, data.length);
             try {
+                byte[] data = new byte[65535];
+                PacketCodec codec = new PacketCodec(config.key, config.mtu);
+                DatagramPacket packet = new DatagramPacket(data, data.length);
                 while (running) {
                     packet.setLength(data.length);
                     try { socket.receive(packet); } catch (SocketTimeoutException ignored) { continue; }

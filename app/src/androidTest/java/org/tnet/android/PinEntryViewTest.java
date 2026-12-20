@@ -2,7 +2,11 @@
 package org.tnet.android;
 
 import android.test.InstrumentationTestCase;
+import android.test.UiThreadTest;
+import android.content.Context;
+import android.content.res.Configuration;
 import android.view.ContextThemeWrapper;
+import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -70,5 +74,25 @@ public final class PinEntryViewTest extends InstrumentationTestCase {
             assertTrue(selected.get());
             assertEquals("", ((TextView) entry.findViewById(R.id.pin_display)).getText().toString());
         });
+    }
+    @UiThreadTest
+    public void testLargeFontDigitsRemainReadable() {
+        Context target = getInstrumentation().getTargetContext();
+        Configuration configuration = new Configuration(target.getResources().getConfiguration());
+        configuration.fontScale = 2.0f;
+        Context context = new ContextThemeWrapper(target.createConfigurationContext(configuration), R.style.AppTheme);
+        PinEntryView entry = new PinEntryView(context, 12);
+        entry.setPrompt(R.string.enter_pin, R.string.enter_pin_hint, R.string.unlock);
+        int width = Math.round(280 * context.getResources().getDisplayMetrics().density);
+        entry.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        entry.layout(0, 0, width, entry.getMeasuredHeight());
+        for (int i = 0; i < 10; i++) {
+            Button button = digit(entry, String.valueOf(i));
+            int space = button.getHeight() - button.getCompoundPaddingTop() - button.getCompoundPaddingBottom();
+            int textHeight = button.getPaint().getFontMetricsInt(null);
+            assertTrue("Large-font digit is clipped: available=" + space + ", required=" + textHeight,
+                    space >= textHeight);
+        }
     }
 }
