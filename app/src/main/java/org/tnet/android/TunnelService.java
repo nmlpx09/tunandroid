@@ -8,6 +8,10 @@ import android.app.PendingIntent;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.net.VpnService;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -109,12 +113,34 @@ public final class TunnelService extends VpnService {
         final TunnelConfig config;
         final AtomicReference<Exception> failure = new AtomicReference<>();
         volatile boolean running = true;
+        volatile boolean transporting;
+        Network network;
+        long networkVersion;
         DatagramSocket socket;
+        final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
+            @Override public void onAvailable(Network available) { changeNetwork(available); }
+            @Override public void onLost(Network lost) {
+                synchronized (Session.this) {
+                    if (lost.equals(network)) changeNetwork(null);
+                }
+            }
+        };
+        synchronized void changeNetwork(Network next) {
+            if (!running || java.util.Objects.equals(network, next)) return;
+            network = next;
+            networkVersion++;
+            transporting = false;
+            lastReceived = 0;
+            status = next == null ? "Waiting for network…" : "Reconnecting tunnel…";
+            if (socket != null) socket.close();
+            notifyAll();
+        }
         ParcelFileDescriptor tun;
         Session(TunnelConfig config) { this.config = config; }
         synchronized void cancel() {
-            running = false;
+            running = transporting = false;
             if (socket != null) socket.close();
+            notifyAll();
         }
         void fail(Exception e) {
             if (running) failure.compareAndSet(null, e);
@@ -122,15 +148,16 @@ public final class TunnelService extends VpnService {
         }
         void run() {
             Thread tx = null, rx = null;
+            ConnectivityManager connectivity = getSystemService(ConnectivityManager.class);
+            boolean registered = false;
             try {
-                synchronized (this) {
-                    if (!running) return;
-                    socket = new DatagramSocket(null);
-                    if (!protect(socket)) throw new IOException("Cannot protect tunnel socket");
-                    socket.bind(new InetSocketAddress(0));
-                    socket.connect(InetAddress.getByName(config.server), config.port);
-                    socket.setSoTimeout(500);
-                }
+                // Request the best Internet network, excluding our own VPN. Android
+                // selects Wi-Fi/cellular; callbacks are serialized on the main looper.
+                connectivity.requestNetwork(new NetworkRequest.Builder()
+                        .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                        .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                        .build(), networkCallback, main);
+                registered = true;
                 synchronized (this) {
                     if (!running) return;
                     tun = new Builder().setSession(getString(R.string.app_name))
@@ -143,17 +170,61 @@ public final class TunnelService extends VpnService {
                             .establish();
                     if (tun == null) throw new IOException("VPN permission was revoked");
                 }
-                status = "Tunnel active · waiting for server traffic";
-                tx = new Thread(this::sendPackets, "tnet-send");
-                rx = new Thread(this::receivePackets, "tnet-receive");
-                tx.start();
-                rx.start();
-                tx.join();
-                rx.join();
+                long retryDelay = 1000;
+                while (running) {
+                    long version;
+                    synchronized (this) {
+                        while (running && network == null) {
+                            status = "Waiting for network…";
+                            setUnderlyingNetworks(new Network[0]);
+                            wait();
+                        }
+                        if (!running) break;
+                        version = networkVersion;
+                        try {
+                            socket = new DatagramSocket(null);
+                            if (!protect(socket)) throw new IOException("Cannot protect tunnel socket");
+                            network.bindSocket(socket);
+                            socket.bind(new InetSocketAddress(0));
+                            socket.connect(InetAddress.getByName(config.server), config.port);
+                            socket.setSoTimeout(500);
+                            setUnderlyingNetworks(new Network[]{network});
+                            transporting = true;
+                            status = "Tunnel active · waiting for server traffic";
+                        } catch (IOException e) {
+                            if (socket != null) socket.close();
+                            transporting = false;
+                        }
+                    }
+                    if (transporting) {
+                        tx = new Thread(this::sendPackets, "tnet-send");
+                        rx = new Thread(this::receivePackets, "tnet-receive");
+                        tx.start();
+                        rx.start();
+                        join(tx);
+                        join(rx);
+                    }
+                    synchronized (this) {
+                        if (socket != null) socket.close();
+                        if (!running) break;
+                        if (version == networkVersion) {
+                            status = "Reconnecting tunnel…";
+                            // A network change or Disconnect wakes this backoff early.
+                            long deadline = android.os.SystemClock.elapsedRealtime() + retryDelay;
+                            while (running && version == networkVersion) {
+                                long remaining = deadline - android.os.SystemClock.elapsedRealtime();
+                                if (remaining <= 0) break;
+                                wait(remaining);
+                            }
+                            retryDelay = Math.min(retryDelay * 2, 30000);
+                        } else retryDelay = 1000;
+                    }
+                }
             } catch (Exception e) {
                 fail(e);
             } finally {
                 cancel();
+                if (registered) connectivity.unregisterNetworkCallback(networkCallback);
                 // Poll/receive timeouts let both workers exit before the descriptor is closed.
                 join(tx);
                 join(rx);
@@ -177,6 +248,11 @@ public final class TunnelService extends VpnService {
             }
             if (interrupted) Thread.currentThread().interrupt();
         }
+        synchronized void transportFailed() {
+            transporting = false;
+            if (socket != null) socket.close();
+            if (running) status = "Reconnecting tunnel…";
+        }
         void sendPackets() {
             try {
                 byte[] data = new byte[65535];
@@ -184,9 +260,9 @@ public final class TunnelService extends VpnService {
                 StructPollfd poll = new StructPollfd();
                 poll.fd = tun.getFileDescriptor();
                 poll.events = (short) OsConstants.POLLIN;
-                while (running) {
+                while (running && transporting) {
                     if (Os.poll(new StructPollfd[]{poll}, 250) == 0) continue;
-                    if (!running) break;
+                    if (!running || !transporting) break;
                     if ((poll.revents & (OsConstants.POLLERR | OsConstants.POLLHUP | OsConstants.POLLNVAL)) != 0)
                         throw new IOException("VPN interface closed");
                     int length;
@@ -195,7 +271,8 @@ public final class TunnelService extends VpnService {
                     if (length <= 0) throw new IOException("VPN interface ended");
                     if (!PacketCodec.isIpv4(data, length) || length > config.mtu) continue;
                     int encryptedLength = codec.encode(data, length);
-                    socket.send(new DatagramPacket(data, encryptedLength));
+                    try { socket.send(new DatagramPacket(data, encryptedLength)); }
+                    catch (IOException e) { transportFailed(); break; }
                     sent += length;
                 }
             } catch (Exception e) { fail(e); }
@@ -205,9 +282,11 @@ public final class TunnelService extends VpnService {
                 byte[] data = new byte[65535];
                 PacketCodec codec = new PacketCodec(config.key, config.mtu);
                 DatagramPacket packet = new DatagramPacket(data, data.length);
-                while (running) {
+                while (running && transporting) {
                     packet.setLength(data.length);
-                    try { socket.receive(packet); } catch (SocketTimeoutException ignored) { continue; }
+                    try { socket.receive(packet); }
+                    catch (SocketTimeoutException ignored) { continue; }
+                    catch (IOException e) { transportFailed(); break; }
                     int length;
                     try { length = codec.decode(data, packet.getLength()); }
                     catch (IllegalArgumentException ignored) { continue; }
@@ -219,6 +298,7 @@ public final class TunnelService extends VpnService {
                         if (e.errno == OsConstants.EAGAIN) continue;
                         throw e;
                     }
+                    if (!running || !transporting) continue;
                     received += length;
                     lastReceived = android.os.SystemClock.elapsedRealtime();
                     status = "Tunnel active · receiving server traffic";

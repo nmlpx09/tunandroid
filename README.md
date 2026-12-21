@@ -48,7 +48,7 @@ An optional **Emergency PIN** can be set, changed or disabled from the **⋮** m
 5. Tap **Connect**, acknowledge the protocol notice, and approve Android's VPN request. Notification permission is optional; granting it makes the foreground VPN notification visible in the drawer.
 6. Open an HTTPS website. Check that received bytes increase and the website sees the Linux server's public IP.
 
-The tunnel can start even when the server is unreachable: UDP connect and TUN creation do not verify the server. Status indicates whether any valid server traffic has arrived, not a continuous health check. The foreground notification or app can disconnect the VPN. Profiles are saved privately on the phone. A process restart does not reconnect automatically; always-on VPN is disabled. After switching between Wi-Fi and cellular, disconnect and reconnect if traffic stalls.
+The tunnel can start even when the server is unreachable: UDP connect and TUN creation do not verify the server. Status indicates whether any valid server traffic has arrived, not a continuous health check. The foreground notification or app can disconnect the VPN. Profiles are saved privately on the phone. A process restart does not reconnect automatically; always-on VPN is disabled. The VPN automatically recreates its UDP connection when Android switches between Wi-Fi and cellular. While offline, the VPN interface remains active and waits for a network; socket errors retry with a delay of up to 30 seconds. This does not detect a silent server outage or replace a server health check.
 
 ## Export and import configuration
 
