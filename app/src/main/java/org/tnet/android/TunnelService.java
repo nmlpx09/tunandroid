@@ -8,6 +8,13 @@ import android.app.PendingIntent;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.net.VpnService;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -27,11 +34,15 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class TunnelService extends VpnService {
     public static final String CONNECT = "org.tnet.android.CONNECT";
     public static final String DISCONNECT = "org.tnet.android.DISCONNECT";
-    public static volatile boolean active, stopping;
+    public static volatile boolean active, stopping, searching, verified;
+    public static volatile int attempt;
     public static volatile String status = "Disconnected";
     public static volatile long sent, received, lastReceived;
     private final Handler main = new Handler(Looper.getMainLooper());
+    private ConnectionRun connection;
     private Session session;
+    private static volatile long lifecycle;
+    private long generation;
     private boolean destroyed;
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -40,11 +51,10 @@ public final class TunnelService extends VpnService {
             return START_NOT_STICKY;
         }
         if (intent == null || !CONNECT.equals(intent.getAction())) {
-            if (session == null) stopSelf();
+            if (connection == null) stopSelf();
             return START_NOT_STICKY;
         }
-        if (session != null) return START_NOT_STICKY;
-        if (active) { stopSelf(); return START_NOT_STICKY; }
+        if (connection != null) return START_NOT_STICKY;
         TunnelConfig config;
         try {
             config = new TunnelConfig(intent.getStringExtra("server"), intent.getStringExtra("port"),
@@ -52,9 +62,15 @@ public final class TunnelService extends VpnService {
                     intent.getStringExtra("key"));
         } catch (RuntimeException e) {
             status = "Invalid settings: " + e.getMessage();
-            stopSelf();
+            if (connection == null) stopSelf();
             return START_NOT_STICKY;
         }
+        begin(config);
+        return START_NOT_STICKY;
+    }
+
+    private void begin(TunnelConfig config) {
+        generation = ++lifecycle;
         getSystemService(NotificationManager.class).createNotificationChannel(
                 new NotificationChannel("tunnel", "VPN connection", NotificationManager.IMPORTANCE_LOW));
         Notification notification = new Notification.Builder(this, "tunnel")
@@ -70,33 +86,34 @@ public final class TunnelService extends VpnService {
         else startForeground(1, notification);
         active = true;
         stopping = false;
+        searching = true;
+        verified = false;
+        attempt = 0;
         sent = received = lastReceived = 0;
-        status = "Starting tunnel…";
-        session = new Session(config);
-        new Thread(session::run, "tnet-session").start();
-        return START_NOT_STICKY;
+        status = "Preparing connection…";
+        connection = new ConnectionRun(config);
+        new Thread(connection::run, "tnet-connection").start();
     }
 
     private void disconnect() {
-        if (session != null) {
+        if (connection != null) {
             stopping = true;
             status = "Stopping tunnel…";
-            // Android keeps an established VPN service bound. Cancel the workers
-            // so they close the TUN descriptor before we stop the service.
-            session.cancel();
-        } else {
-            active = stopping = false;
-            status = "Disconnected";
-            stopForeground(STOP_FOREGROUND_REMOVE);
-            stopSelf();
-        }
+            connection.cancel();
+        } else finishDisconnected("Disconnected");
     }
 
-    @Override public void onRevoke() {
-        main.post(this::disconnect);
+    private void finishDisconnected(String message) {
+        active = stopping = searching = verified = false;
+        status = message;
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        stopSelf();
     }
+
+    @Override public void onRevoke() { main.post(this::disconnect); }
     @Override public void onDestroy() {
         destroyed = true;
+        if (connection != null) connection.cancel();
         if (session != null) {
             stopping = true;
             session.cancel();
@@ -105,10 +122,108 @@ public final class TunnelService extends VpnService {
         super.onDestroy();
     }
 
+    private final class ConnectionRun {
+        final TunnelConfig config;
+        volatile boolean running = true;
+        private Session current;
+        private Thread worker;
+        private ConnectionCheck check;
+        ConnectionRun(TunnelConfig config) { this.config = config; }
+
+        synchronized void cancel() {
+            running = false;
+            if (check != null) check.close();
+            if (current != null) current.cancel();
+        }
+
+        private synchronized boolean startSession() {
+            if (!running) return false;
+            current = new Session(config);
+            session = current;
+            worker = new Thread(current::run, "tnet-session");
+            worker.start();
+            return true;
+        }
+
+        @SuppressWarnings("deprecation")
+        private boolean tryAttempt(int number) throws InterruptedException {
+            if (!running) return false;
+            attempt = number;
+            sent = received = lastReceived = 0;
+            status = "Finding connection · attempt " + number + "/" + ConnectionSearch.MAX_ATTEMPTS;
+            ConnectivityManager manager = getSystemService(ConnectivityManager.class);
+            Set<Network> previous = new HashSet<>(Arrays.asList(manager.getAllNetworks()));
+            if (!startSession()) return false;
+            boolean success = false;
+            try {
+                if (!current.ready.await(4, TimeUnit.SECONDS) || !current.running || !running) return false;
+                synchronized (this) {
+                    if (!running) return false;
+                    check = new ConnectionCheck();
+                }
+                success = check.check(manager, config, previous) && current.running && running;
+                return success;
+            } finally {
+                synchronized (this) {
+                    if (check != null) check.close();
+                    check = null;
+                    if (!success) current.cancel();
+                }
+                if (!success) worker.join();
+            }
+        }
+
+        void run() {
+            String result = "Disconnected";
+            try {
+                ConnectionSearch.Result found = ConnectionSearch.run(this::tryAttempt, () -> !running);
+                if (found == ConnectionSearch.Result.EXHAUSTED) {
+                    result = "No connection after " + ConnectionSearch.MAX_ATTEMPTS + " attempts. Tap Connect to try again.";
+                    return;
+                }
+                if (found != ConnectionSearch.Result.CONNECTED || !running) return;
+                synchronized (this) {
+                    if (!running) return;
+                    verified = true;
+                    searching = false;
+                    status = "Connected · Internet verified";
+                }
+                worker.join();
+                Exception error = current.failure.get();
+                if (running && error != null) result = "Tunnel failed: " + error.getMessage();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (RuntimeException e) {
+                result = "Connection search failed";
+            } finally {
+                cancel();
+                if (worker != null) {
+                    boolean interrupted = Thread.interrupted();
+                    while (worker.isAlive()) {
+                        try { worker.join(); } catch (InterruptedException e) { interrupted = true; }
+                    }
+                    if (interrupted) Thread.currentThread().interrupt();
+                }
+                final String message = result;
+                main.post(() -> {
+                    if (connection != this) return;
+                    connection = null;
+                    session = null;
+                    if (generation != lifecycle) return;
+                    if (destroyed) {
+                        active = stopping = searching = verified = false;
+                        status = "Disconnected";
+                    } else finishDisconnected(message);
+                });
+            }
+        }
+    }
+
     private final class Session {
         final TunnelConfig config;
         final AtomicReference<Exception> failure = new AtomicReference<>();
         volatile boolean running = true;
+        final CountDownLatch ready = new CountDownLatch(1);
         DatagramSocket socket;
         ParcelFileDescriptor tun;
         Session(TunnelConfig config) { this.config = config; }
@@ -143,11 +258,12 @@ public final class TunnelService extends VpnService {
                             .establish();
                     if (tun == null) throw new IOException("VPN permission was revoked");
                 }
-                status = "Tunnel active · waiting for server traffic";
+                if (!searching) status = "Tunnel active · waiting for server traffic";
                 tx = new Thread(this::sendPackets, "tnet-send");
                 rx = new Thread(this::receivePackets, "tnet-receive");
                 tx.start();
                 rx.start();
+                ready.countDown();
                 tx.join();
                 rx.join();
             } catch (Exception e) {
@@ -158,15 +274,7 @@ public final class TunnelService extends VpnService {
                 join(tx);
                 join(rx);
                 if (tun != null) try { tun.close(); } catch (IOException ignored) {}
-                main.post(() -> {
-                    active = stopping = false;
-                    if (destroyed) { status = "Disconnected"; return; }
-                    Exception error = failure.get();
-                    status = error == null ? "Disconnected" : "Tunnel failed: " + error.getMessage();
-                    session = null;
-                    stopForeground(STOP_FOREGROUND_REMOVE);
-                    stopSelf();
-                });
+                ready.countDown();
             }
         }
         void join(Thread thread) {
@@ -221,7 +329,8 @@ public final class TunnelService extends VpnService {
                     }
                     received += length;
                     lastReceived = android.os.SystemClock.elapsedRealtime();
-                    status = "Tunnel active · receiving server traffic";
+                    if (running && !destroyed && !stopping && !searching && !verified)
+                        status = "Tunnel active · receiving server traffic";
                 }
             } catch (Exception e) { fail(e); }
         }

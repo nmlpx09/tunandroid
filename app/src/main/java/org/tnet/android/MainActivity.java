@@ -64,10 +64,12 @@ public final class MainActivity extends Activity {
             if (!unlocked || toggle == null) return;
             status.setText(TunnelService.status);
             traffic.setText(String.format(Locale.US, "Sent %.1f KB    •    Received %.1f KB", TunnelService.sent / 1024.0, TunnelService.received / 1024.0));
-            toggle.setText(TunnelService.active ? R.string.disconnect : R.string.connect);
+            if (TunnelService.searching)
+                toggle.setText(getString(R.string.cancel_connection, Math.max(1, TunnelService.attempt), ConnectionSearch.MAX_ATTEMPTS));
+            else toggle.setText(TunnelService.active ? R.string.disconnect : R.string.connect);
             toggle.setEnabled(!TunnelService.stopping);
-            for (EditText field : new EditText[]{server, port, address, dns, mtu, key}) field.setEnabled(!TunnelService.active);
-            showKey.setEnabled(!TunnelService.active);
+            for (EditText field : new EditText[]{server, port, address, dns, mtu, key}) field.setEnabled(!TunnelService.active && !TunnelService.stopping);
+            showKey.setEnabled(!TunnelService.active && !TunnelService.stopping);
             importConfig.setEnabled(!TunnelService.active && !TunnelService.stopping);
             handler.postDelayed(this, 750);
         }
@@ -172,8 +174,8 @@ public final class MainActivity extends Activity {
         toggle.setText(R.string.connect);
         layout.addView(toggle);
         toggle.setOnClickListener(v -> {
-            if (!unlocked) return;
-            if (TunnelService.active) {
+            if (!unlocked || TunnelService.stopping) return;
+            if (TunnelService.active || TunnelService.searching) {
                 startService(new Intent(this, TunnelService.class).setAction(TunnelService.DISCONNECT));
                 return;
             }
@@ -498,7 +500,7 @@ public final class MainActivity extends Activity {
         }
     }
     private void startTunnel() {
-        if (!unlocked || pending == null || TunnelService.active) return;
+        if (!unlocked || pending == null || TunnelService.active || TunnelService.stopping) return;
         TunnelConfig config = pending;
         saveProfile(config);
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)

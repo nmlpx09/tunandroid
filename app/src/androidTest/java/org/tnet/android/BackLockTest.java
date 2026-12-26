@@ -3,6 +3,8 @@ package org.tnet.android;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.ComponentName;
+import android.net.VpnService;
 import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -25,6 +27,7 @@ import java.util.List;
 @SuppressWarnings("deprecation")
 public final class BackLockTest extends ActivityUnitTestCase<MainActivity> {
     public BackLockTest() { super(MainActivity.class); }
+    private Intent requestedService;
 
     private MainActivity createActivity() {
         return createActivity(false);
@@ -33,6 +36,14 @@ public final class BackLockTest extends ActivityUnitTestCase<MainActivity> {
         Context target = getInstrumentation().getTargetContext();
         String prefix = "back-lock-test-" + System.nanoTime() + "-";
         Context isolated = new ContextWrapper(target) {
+            @Override public ComponentName startService(Intent intent) {
+                requestedService = new Intent(intent);
+                return intent.getComponent();
+            }
+            @Override public ComponentName startForegroundService(Intent intent) {
+                requestedService = new Intent(intent);
+                return intent.getComponent();
+            }
             @Override public SharedPreferences getSharedPreferences(String name, int mode) {
                 SharedPreferences prefs = super.getSharedPreferences(prefix + name, mode);
                 return failedCommit ? FailedCommitPreferences.wrap(prefs) : prefs;
@@ -137,6 +148,64 @@ public final class BackLockTest extends ActivityUnitTestCase<MainActivity> {
         enterPin(activity, "0123");
         assertNotNull("Keep PIN setup visible when saving fails", activity.findViewById(R.id.pin_keyboard));
         assertTrue("Do not expose the main form before a durable PIN is stored", fields(activity).isEmpty());
+    }
+    private Button connectionButton(MainActivity activity) {
+        List<Button> matches = new ArrayList<>();
+        for (View view : views(activity.getWindow().getDecorView())) {
+            if (!(view instanceof Button)) continue;
+            String text = ((Button) view).getText().toString();
+            assertFalse("No separate search button", text.startsWith("Find connection"));
+            if (text.equals(activity.getString(R.string.connect))
+                    || text.equals(activity.getString(R.string.disconnect)) || text.startsWith("Cancel ("))
+                matches.add((Button) view);
+        }
+        assertEquals("Exactly one connection control", 1, matches.size());
+        return matches.get(0);
+    }
+    @UiThreadTest
+    public void testConnectButtonStartsBoundedService() {
+        boolean active = TunnelService.active, stopping = TunnelService.stopping, searching = TunnelService.searching;
+        try {
+            TunnelService.active = TunnelService.stopping = TunnelService.searching = false;
+            MainActivity activity = createActivity();
+            setUpPin(activity);
+            List<EditText> f = fields(activity);
+            String[] values = {"192.0.2.1", "443", "10.254.0.2", "1.1.1.1", "1200", "fixture tunnel key"};
+            for (int i = 0; i < values.length; i++) f.get(i).setText(values[i]);
+            activity.getSharedPreferences("profile", Context.MODE_PRIVATE).edit().putBoolean("protocolNoticeAccepted", true).commit();
+            assertNull("Existing app VPN consent required for this UI integration test", VpnService.prepare(activity));
+            assertTrue(connectionButton(activity).performClick());
+            assertNotNull("Connect must request the service", requestedService);
+            assertEquals(TunnelService.CONNECT, requestedService.getAction());
+            assertEquals("443", requestedService.getStringExtra("port"));
+        } finally {
+            TunnelService.active = active; TunnelService.stopping = stopping; TunnelService.searching = searching;
+        }
+    }
+    @UiThreadTest
+    public void testSameButtonCancelsSearchAndDisconnects() throws Exception {
+        boolean active = TunnelService.active, stopping = TunnelService.stopping, searching = TunnelService.searching;
+        int attempt = TunnelService.attempt;
+        try {
+            MainActivity activity = createActivity();
+            setUpPin(activity);
+            java.lang.reflect.Field field = MainActivity.class.getDeclaredField("refresh");
+            field.setAccessible(true);
+            Runnable refresh = (Runnable) field.get(activity);
+            TunnelService.active = TunnelService.searching = true;
+            TunnelService.stopping = false;
+            TunnelService.attempt = 3;
+            refresh.run();
+            assertEquals(activity.getString(R.string.cancel_connection, 3, 10), connectionButton(activity).getText().toString());
+            assertTrue(connectionButton(activity).performClick());
+            assertEquals(TunnelService.DISCONNECT, requestedService.getAction());
+            TunnelService.searching = false;
+            refresh.run();
+            assertEquals(activity.getString(R.string.disconnect), connectionButton(activity).getText().toString());
+        } finally {
+            TunnelService.active = active; TunnelService.stopping = stopping; TunnelService.searching = searching;
+            TunnelService.attempt = attempt;
+        }
     }
     @Override protected void tearDown() throws Exception {
         Runnable lock = () -> {

@@ -3,6 +3,7 @@
     <string name="vpn_notification_text">VPN is running</string>
     <string name="connect">Connect</string>
     <string name="disconnect">Disconnect</string>
+    <string name="cancel_connection">Cancel (%1$d/%2$d)</string>
     <string name="configuration_menu">Configuration menu</string>
     <string name="import_configuration">Import configuration</string>
     <string name="export_configuration">Export configuration</string>

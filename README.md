@@ -45,10 +45,10 @@ An optional **Emergency PIN** can be set, changed or disabled from the **⋮** m
 2. Set the matching UDP port.
 3. Give the phone an unused address in the configured tunnel subnet.
 4. Enter an IPv4 DNS resolver reachable through the server, an MTU (576–1444, default 1444), and the matching tunnel key. Existing profiles with MTU 1440 remain valid.
-5. Tap **Connect**, acknowledge the protocol notice, and approve Android's VPN request. Notification permission is optional; granting it makes the foreground VPN notification visible in the drawer.
+5. Tap **Connect**, acknowledge the protocol notice, and approve Android's VPN request. One press tries up to 10 new connections until Internet access is verified. Notification permission is optional; granting it makes the foreground VPN notification visible in the drawer.
 6. Open an HTTPS website. Check that received bytes increase and the website sees the Linux server's public IP.
 
-The tunnel can start even when the server is unreachable: UDP connect and TUN creation do not verify the server. Status indicates whether any valid server traffic has arrived, not a continuous health check. The foreground notification or app can disconnect the VPN. Profiles are saved privately on the phone. A process restart does not reconnect automatically; always-on VPN is disabled. After switching between Wi-Fi and cellular, disconnect and reconnect if traffic stalls.
+Connect tries at most 10 new VPN sessions per press. The status shows the attempt number, and the same button becomes **Cancel** while connecting and **Disconnect** after success. Each attempt must receive a DNS response from the configured resolver and complete a certificate-verified HTTPS request to `one.one.one.one` (`1.1.1.1`), with both sockets explicitly bound to that attempt's VPN. The first successful session is kept connected. After ten failures the service disconnects; another press starts a new bounded series. Cancel, the notification's Disconnect action, and VPN permission revocation stop the search. Searching runs in the foreground service and continues if the activity is closed or locked. A successful check is not continuous monitoring of the connection. The foreground notification or app can disconnect the VPN. Profiles are saved privately on the phone. A process restart does not reconnect automatically; always-on VPN is disabled. After switching between Wi-Fi and cellular, disconnect and reconnect if traffic stalls.
 
 ## Export and import configuration
 
