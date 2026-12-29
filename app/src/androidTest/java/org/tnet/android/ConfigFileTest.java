@@ -34,6 +34,7 @@ public final class ConfigFileTest extends InstrumentationTestCase {
         assertFalse(json.contains("emergencyPin"));
         assertFalse(json.contains("obfuscationAccepted"));
         assertFalse(json.contains("protocolNoticeAccepted"));
+        assertFalse(json.contains("protocolV2NoticeAccepted"));
     }
     public void testRejectInvalidFiles() throws Exception {
         String json = ConfigFile.encode(profile());

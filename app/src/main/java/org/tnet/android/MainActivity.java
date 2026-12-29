@@ -185,11 +185,11 @@ public final class MainActivity extends Activity {
                 new AlertDialog.Builder(this).setTitle("Check settings").setMessage(e.getMessage()).setPositiveButton("OK", null).show();
                 return;
             }
-            if (!prefs.getBoolean("protocolNoticeAccepted", false)) {
+            if (!prefs.getBoolean("protocolV2NoticeAccepted", false)) {
                 new AlertDialog.Builder(this).setTitle("About this tunnel")
                         .setMessage("This version requires a compatible tundriver server. Older servers are incompatible. Use HTTPS for sensitive data.")
                         .setPositiveButton("Continue", (dialog, which) -> {
-                            prefs.edit().putBoolean("protocolNoticeAccepted", true).apply();
+                            prefs.edit().putBoolean("protocolV2NoticeAccepted", true).apply();
                             prepareVpn();
                         }).setNegativeButton("Cancel", null).show();
             } else prepareVpn();

@@ -4,14 +4,15 @@ package org.tnet.android;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import javax.crypto.AEADBadTagException;
 import javax.crypto.Cipher;
-import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
-/** tundriver 068b1be: nonce || tag || ciphertext. One codec per thread. */
+/** Updated tundriver protocol: nonce || tag || ciphertext. One codec per thread. */
 public final class PacketCodec {
     public static final int MAX_MTU = 1444;
     private static final int NONCE_LENGTH = 12;
@@ -30,19 +31,25 @@ public final class PacketCodec {
         try {
             byte[] keyBytes = key.getBytes(StandardCharsets.UTF_8);
             byte[] derived = null;
-            byte[] truncated = null;
             try {
                 derived = MessageDigest.getInstance("SHA-256").digest(keyBytes);
-                truncated = Arrays.copyOf(derived, 16);
-                packetKey = new SecretKeySpec(truncated, "AES");
+                packetKey = new SecretKeySpec(derived, "ChaCha20");
             } finally {
                 Arrays.fill(keyBytes, (byte) 0);
                 if (derived != null) Arrays.fill(derived, (byte) 0);
-                if (truncated != null) Arrays.fill(truncated, (byte) 0);
             }
-            cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher = newCipher();
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException("Required cryptographic provider unavailable", e);
+        }
+    }
+
+    private static Cipher newCipher() throws GeneralSecurityException {
+        try {
+            return Cipher.getInstance("ChaCha20/Poly1305/NoPadding");
+        } catch (NoSuchAlgorithmException e) {
+            // The desktop JDK uses a different name for the same transformation.
+            return Cipher.getInstance("ChaCha20-Poly1305");
         }
     }
 
@@ -58,7 +65,7 @@ public final class PacketCodec {
                 || nonce.length != NONCE_LENGTH)
             throw new IllegalArgumentException("Invalid packet or nonce length");
         try {
-            cipher.init(Cipher.ENCRYPT_MODE, packetKey, new GCMParameterSpec(TAG_LENGTH * 8, nonce));
+            cipher.init(Cipher.ENCRYPT_MODE, packetKey, new IvParameterSpec(nonce));
             // JCA returns ciphertext || tag; the server puts the tag before ciphertext.
             byte[] encrypted = cipher.doFinal(bytes, 0, length);
             System.arraycopy(nonce, 0, bytes, 0, NONCE_LENGTH);
@@ -80,7 +87,7 @@ public final class PacketCodec {
         byte[] plaintext = null;
         try {
             cipher.init(Cipher.DECRYPT_MODE, packetKey,
-                    new GCMParameterSpec(TAG_LENGTH * 8, bytes, 0, NONCE_LENGTH));
+                    new IvParameterSpec(bytes, 0, NONCE_LENGTH));
             plaintext = cipher.doFinal(encrypted);
             // Publish plaintext only after the provider has verified the tag.
             System.arraycopy(plaintext, 0, bytes, 0, payloadLength);

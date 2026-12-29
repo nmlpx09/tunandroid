@@ -74,16 +74,16 @@ public final class ConnectionSearchServiceTest extends InstrumentationTestCase {
         Thread.sleep(2000);
         assertFalse("Duplicate connect must not restart after cancellation", TunnelService.active);
     }
-    public void testDTenFailuresStopTheService() throws Exception {
+    public void testDAttemptLimitStopsTheService() throws Exception {
         start(unreachable(), TunnelService.CONNECT);
         await("Search must start", 5000, () -> TunnelService.active);
-        await("Search must finish after ten failures", 110000,
+        await("Search must finish at the attempt limit", 11000L * ConnectionSearch.MAX_ATTEMPTS,
                 () -> !TunnelService.active && !TunnelService.searching && !TunnelService.stopping);
-        assertEquals(10, TunnelService.attempt);
-        assertTrue(TunnelService.status.startsWith("No connection after 10 attempts"));
+        assertEquals(ConnectionSearch.MAX_ATTEMPTS, TunnelService.attempt);
+        assertTrue(TunnelService.status.startsWith("No connection after " + ConnectionSearch.MAX_ATTEMPTS + " attempts"));
         Thread.sleep(2000);
         assertFalse(TunnelService.active);
-        assertEquals(10, TunnelService.attempt);
+        assertEquals(ConnectionSearch.MAX_ATTEMPTS, TunnelService.attempt);
     }
     /** Explicit live test; keeps credentials inside the app process and never prints them. */
     public void testZSavedProfileFindsInternet() throws Exception {
@@ -92,15 +92,15 @@ public final class ConnectionSearchServiceTest extends InstrumentationTestCase {
                 p.getString("address", ""), p.getString("dns", ""), p.getString("mtu", ""), p.getString("key", ""));
         start(c, TunnelService.CONNECT);
         await("Search must start", 5000, () -> TunnelService.active);
-        await("Bounded search must complete", 150000, () -> !TunnelService.searching);
+        await("Bounded search must complete", 15000L * ConnectionSearch.MAX_ATTEMPTS, () -> !TunnelService.searching);
         assertTrue("The live search exhausted its attempts without Internet", TunnelService.active && TunnelService.verified);
-        assertTrue(TunnelService.attempt >= 1 && TunnelService.attempt <= 10);
+        assertTrue(TunnelService.attempt >= 1 && TunnelService.attempt <= ConnectionSearch.MAX_ATTEMPTS);
         int successAt = TunnelService.attempt;
         Thread.sleep(2000);
         assertEquals("Keep the successful attempt", successAt, TunnelService.attempt);
         assertTrue(TunnelService.active);
         android.os.Bundle result = new android.os.Bundle();
-        result.putString("stream", "Verified Internet on search attempt " + successAt + "/10\n");
+        result.putString("stream", "Verified Internet on search attempt " + successAt + "/" + ConnectionSearch.MAX_ATTEMPTS + "\n");
         getInstrumentation().sendStatus(0, result);
     }
 }

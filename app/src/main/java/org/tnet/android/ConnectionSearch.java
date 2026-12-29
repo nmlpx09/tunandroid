@@ -3,7 +3,7 @@ package org.tnet.android;
 
 /** A single, explicitly requested search. A successful attempt stays connected. */
 public final class ConnectionSearch {
-    public static final int MAX_ATTEMPTS = 10;
+    public static final int MAX_ATTEMPTS = 100;
     public enum Result { CONNECTED, EXHAUSTED, CANCELLED }
     public interface Attempt { boolean connectAndCheck(int number) throws InterruptedException; }
     public interface Cancellation { boolean isCancelled(); }

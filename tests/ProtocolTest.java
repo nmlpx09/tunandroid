@@ -25,10 +25,13 @@ public final class ProtocolTest {
         byte[] encrypted = new byte[16 + PacketCodec.HEADER_LENGTH];
         int encryptedLength = codec.encode(encrypted, 16, nonce);
         // Independently generated with Python cryptography (OpenSSL),
-        // using tundriver 068b1be key derivation and framing, with no AAD.
+        // using the updated tundriver key derivation and framing, with no AAD.
         byte[] expected = java.util.HexFormat.of().parseHex(
-                "000102030405060708090a0b962841f8e64af0a8f56f594b94da2bca4d9c718eab89d151c498ec8d5dcecce6");
+                "000102030405060708090a0b4613ad566db29980fd8bc749ab37bae89dfc2f26dad8a5535ed638e61236eff7");
         check(Arrays.equals(encrypted, expected), "Independent tundriver wire vector");
+        byte[] legacy = java.util.HexFormat.of().parseHex(
+                "000102030405060708090a0b962841f8e64af0a8f56f594b94da2bca4d9c718eab89d151c498ec8d5dcecce6");
+        reject(codec, legacy, legacy.length);
         for (int at = 0; at < encrypted.length; at++) {
             byte[] damaged = encrypted.clone();
             damaged[at] ^= 1;
@@ -48,7 +51,7 @@ public final class ProtocolTest {
         for (int i = 0; i < nonce.length; i++) nonce[i] = (byte) (i + 12);
         int unicodeLength = unicode.encode(unicodePacket, 33, nonce);
         byte[] unicodeExpected = java.util.HexFormat.of().parseHex(
-                "0c0d0e0f1011121314151617bc9bea18a95f68bc7cfd680f52d16ed58cefcc1f597d1e728b70da5e5eb6c8b0e69a080da1ec53f4603186e342379f953d");
+                "0c0d0e0f101112131415161760c99b8d961233aad81184a98f6712e7680bd4b4602bbbb299aef219f094c09c8a277cd3e4e4ca88cc7418ebea199d4b5c");
         check(Arrays.equals(unicodePacket, unicodeExpected), "Independent UTF-8 key vector");
         check(unicode.decode(unicodePacket, unicodeLength) == 33, "UTF-8 vector length");
         check(Arrays.equals(Arrays.copyOf(unicodePacket, 33), unicodePlaintext), "UTF-8 vector decryption");

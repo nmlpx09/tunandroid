@@ -172,7 +172,7 @@ public final class BackLockTest extends ActivityUnitTestCase<MainActivity> {
             List<EditText> f = fields(activity);
             String[] values = {"192.0.2.1", "443", "10.254.0.2", "1.1.1.1", "1200", "fixture tunnel key"};
             for (int i = 0; i < values.length; i++) f.get(i).setText(values[i]);
-            activity.getSharedPreferences("profile", Context.MODE_PRIVATE).edit().putBoolean("protocolNoticeAccepted", true).commit();
+            activity.getSharedPreferences("profile", Context.MODE_PRIVATE).edit().putBoolean("protocolV2NoticeAccepted", true).commit();
             assertNull("Existing app VPN consent required for this UI integration test", VpnService.prepare(activity));
             assertTrue(connectionButton(activity).performClick());
             assertNotNull("Connect must request the service", requestedService);
