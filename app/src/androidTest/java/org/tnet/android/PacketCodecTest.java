@@ -32,6 +32,12 @@ public final class PacketCodecTest extends InstrumentationTestCase {
         assertEquals(expected.length, codec.encode(packet, plaintext.length,
                 Arrays.copyOf(expected, 12)));
         assertTrue("Independent wire vector", Arrays.equals(expected, packet));
+        for (int attempt = 0; attempt < 2; attempt++) {
+            byte[] duplicate = expected.clone();
+            assertEquals(plaintext.length, codec.decode(duplicate, duplicate.length));
+            assertTrue("Duplicate packet plaintext",
+                    Arrays.equals(plaintext, Arrays.copyOf(duplicate, plaintext.length)));
+        }
         for (int i = 0; i < packet.length; i++) {
             byte[] damaged = packet.clone();
             damaged[i] ^= 1;

@@ -29,6 +29,13 @@ public final class ProtocolTest {
         byte[] expected = java.util.HexFormat.of().parseHex(
                 "000102030405060708090a0b4613ad566db29980fd8bc749ab37bae89dfc2f26dad8a5535ed638e61236eff7");
         check(Arrays.equals(encrypted, expected), "Independent tundriver wire vector");
+        // A UDP duplicate must be verified independently even with the same nonce.
+        for (int attempt = 0; attempt < 2; attempt++) {
+            byte[] duplicate = expected.clone();
+            check(codec.decode(duplicate, duplicate.length) == 16, "Duplicate packet length");
+            check(Arrays.equals(Arrays.copyOf(duplicate, 16), new byte[16]),
+                    "Duplicate packet plaintext");
+        }
         byte[] legacy = java.util.HexFormat.of().parseHex(
                 "000102030405060708090a0b962841f8e64af0a8f56f594b94da2bca4d9c718eab89d151c498ec8d5dcecce6");
         reject(codec, legacy, legacy.length);

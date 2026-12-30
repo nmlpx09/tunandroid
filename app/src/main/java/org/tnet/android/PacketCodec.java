@@ -86,9 +86,13 @@ public final class PacketCodec {
         System.arraycopy(bytes, NONCE_LENGTH, encrypted, payloadLength, TAG_LENGTH);
         byte[] plaintext = null;
         try {
-            cipher.init(Cipher.DECRYPT_MODE, packetKey,
+            // JDK 17 rejects a reused key/nonce on the same Cipher, including
+            // decryption retries after a bad tag. Each received packet must be
+            // verified independently, so use a fresh decryptor for it.
+            Cipher decryptor = newCipher();
+            decryptor.init(Cipher.DECRYPT_MODE, packetKey,
                     new IvParameterSpec(bytes, 0, NONCE_LENGTH));
-            plaintext = cipher.doFinal(encrypted);
+            plaintext = decryptor.doFinal(encrypted);
             // Publish plaintext only after the provider has verified the tag.
             System.arraycopy(plaintext, 0, bytes, 0, payloadLength);
             return payloadLength;
